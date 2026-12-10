@@ -1,0 +1,142 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 620" width="1280" height="620" font-family="Segoe UI, Arial, sans-serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/>
+    </marker>
+    <marker id="arrowBlue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#4F46E5"/>
+    </marker>
+    <marker id="arrowRose" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#E11D48"/>
+    </marker>
+    <marker id="arrowGreen" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/>
+    </marker>
+  </defs>
+
+  <!-- Background -->
+  <rect width="1280" height="620" rx="16" fill="#F8FAFC"/>
+  <rect x="20" y="18" width="910" height="584" rx="14" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="2"/>
+  <rect x="948" y="18" width="312" height="584" rx="14" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="2"/>
+
+  <!-- Diagram Header -->
+  <text x="44" y="52" font-size="20" font-weight="800" fill="#0F172A">JANDRISHTI CLOSED-LOOP SYSTEM ARCHITECTURE</text>
+  <text x="44" y="73" font-size="12" font-weight="600" fill="#64748B">Real-time sync between Citizen Field Reporting, Automated Red-Flag Engine &amp; Government Action</text>
+
+  <!-- Box 1: Physical Site QR -->
+  <rect x="44" y="102" width="240" height="106" rx="12" fill="#EEF2FF" stroke="#818CF8" stroke-width="2"/>
+  <text x="60" y="128" font-size="12" font-weight="800" fill="#4338CA">1. SITE SIGNBOARD / SEARCH</text>
+  <text x="60" y="150" font-size="13" font-weight="700" fill="#0F172A">Scan QR or Enter Code</text>
+  <text x="60" y="170" font-size="11" fill="#334155">• jandrishti://project/JD-2026-001</text>
+  <text x="60" y="188" font-size="11" fill="#334155">• Case-insensitive code lookup</text>
+
+  <!-- Box 2: Citizen Mobile App -->
+  <rect x="44" y="246" width="240" height="170" rx="12" fill="#FFF1F2" stroke="#FB7185" stroke-width="2"/>
+  <text x="60" y="272" font-size="12" font-weight="800" fill="#BE123C">2. CITIZEN MOBILE APP (EXPO)</text>
+  <text x="60" y="294" font-size="12" font-weight="700" fill="#0F172A">Inspect &amp; Report Fraud</text>
+  <text x="60" y="316" font-size="11" fill="#334155">• Budget vs. Spend &amp; Milestones</text>
+  <text x="60" y="334" font-size="11" fill="#334155">• Camera / Gallery Photo Proof</text>
+  <text x="60" y="352" font-size="11" fill="#334155">• Live GPS Coordinate Tagging</text>
+  <text x="60" y="370" font-size="11" fill="#334155">• Optional Anonymous Whistleblowing</text>
+  <text x="60" y="388" font-size="11" fill="#334155">• Community Upvotes ("Confirm")</text>
+
+  <!-- Arrow 1 -> 2 -->
+  <line x1="164" y1="208" x2="164" y2="242" stroke="#4F46E5" stroke-width="2.5" marker-end="url(#arrowBlue)"/>
+
+  <!-- Box 3: Node.js + Express Backend -->
+  <rect x="348" y="138" width="265" height="238" rx="12" fill="#FEFCE8" stroke="#FACC15" stroke-width="2.5"/>
+  <text x="364" y="164" font-size="12" font-weight="800" fill="#854D0E">3. NODE.JS + EXPRESS API</text>
+  <text x="364" y="186" font-size="13" font-weight="700" fill="#0F172A">Verification &amp; Red-Flag Engine</text>
+
+  <rect x="364" y="200" width="233" height="48" rx="8" fill="#FFFFFF" stroke="#FDE047"/>
+  <text x="374" y="219" font-size="11" font-weight="700" fill="#0F172A">Haversine GPS Proximity Check</text>
+  <text x="374" y="236" font-size="10.5" fill="#475569">Calculates meter distance to project site</text>
+
+  <rect x="364" y="256" width="233" height="54" rx="8" fill="#FFFFFF" stroke="#FDE047"/>
+  <text x="374" y="275" font-size="11" font-weight="700" fill="#BE123C">Automated Anomaly Rules</text>
+  <text x="374" y="291" font-size="10.5" fill="#475569">≥75% spent &amp; ≤40% work • Overrun • Overdue</text>
+  <text x="374" y="304" font-size="10.5" fill="#475569">High complaint / upvote density alerts</text>
+
+  <rect x="364" y="318" width="233" height="44" rx="8" fill="#FFFFFF" stroke="#FDE047"/>
+  <text x="374" y="337" font-size="11" font-weight="700" fill="#0F172A">Immutable Audit Logger</text>
+  <text x="374" y="353" font-size="10.5" fill="#475569">Logs every budget, status &amp; action edit</text>
+
+  <!-- Arrow 2 -> 3 -->
+  <line x1="284" y1="312" x2="344" y2="278" stroke="#E11D48" stroke-width="2.5" marker-end="url(#arrowRose)"/>
+  <text x="290" y="280" font-size="10" font-weight="700" fill="#BE123C">Photo+GPS</text>
+
+  <!-- Box 4: Supabase DB & Storage -->
+  <rect x="348" y="424" width="265" height="148" rx="12" fill="#ECFDF5" stroke="#34D399" stroke-width="2"/>
+  <text x="364" y="450" font-size="12" font-weight="800" fill="#065F46">4. SUPABASE DATA &amp; STORAGE</text>
+  <text x="364" y="472" font-size="11" font-weight="700" fill="#0F172A">PostgreSQL Tables:</text>
+  <text x="364" y="490" font-size="10.5" fill="#334155">projects • milestones • expenses</text>
+  <text x="364" y="506" font-size="10.5" fill="#334155">complaints • audit_logs (append-only)</text>
+  <text x="364" y="528" font-size="11" font-weight="700" fill="#0F172A">Storage Bucket:</text>
+  <text x="364" y="546" font-size="10.5" fill="#334155">evidence-photos (citizen + repair proof)</text>
+
+  <!-- Arrow 3 <-> 4 -->
+  <line x1="480" y1="376" x2="480" y2="420" stroke="#059669" stroke-width="2.5" marker-end="url(#arrowGreen)"/>
+
+  <!-- Box 5: Govt Command Web Dashboard -->
+  <rect x="668" y="138" width="242" height="238" rx="12" fill="#EFF6FF" stroke="#60A5FA" stroke-width="2"/>
+  <text x="684" y="164" font-size="12" font-weight="800" fill="#1D4ED8">5. GOVT DASHBOARD (NEXT.JS)</text>
+  <text x="684" y="186" font-size="13" font-weight="700" fill="#0F172A">Official Oversight &amp; Action</text>
+  <text x="684" y="212" font-size="11" fill="#334155">• Executive KPIs &amp; Spend Charts</text>
+  <text x="684" y="234" font-size="11" fill="#334155">• Priority Anomaly Watchlist</text>
+  <text x="684" y="256" font-size="11" fill="#334155">• Log Bills &amp; Update Progress %</text>
+  <text x="684" y="278" font-size="11" fill="#334155">• Site Signboard QR Generator</text>
+  <text x="684" y="300" font-size="11" fill="#334155">• Verify On-Site GPS Badge</text>
+  <text x="684" y="322" font-size="11" fill="#334155">• Assign Field Inspector</text>
+  <text x="684" y="344" font-size="11" fill="#334155">• Upload Proof &amp; Close Complaint</text>
+
+  <!-- Arrow 3 -> 5 -->
+  <line x1="613" y1="242" x2="664" y2="242" stroke="#475569" stroke-width="2.5" marker-end="url(#arrow)"/>
+
+  <!-- Box 6: Public Resolution Sync -->
+  <rect x="668" y="424" width="242" height="148" rx="12" fill="#F1F5F9" stroke="#94A3B8" stroke-width="2"/>
+  <text x="684" y="450" font-size="12" font-weight="800" fill="#334155">6. PUBLIC ACCOUNTABILITY</text>
+  <text x="684" y="472" font-size="12" font-weight="700" fill="#0F172A">Closed-Loop Citizen View</text>
+  <text x="684" y="494" font-size="11" fill="#334155">• Live Complaint Status Trail:</text>
+  <text x="684" y="512" font-size="10.5" font-weight="700" fill="#4F46E5">Submitted → Review → Inspector → Resolved</text>
+  <text x="684" y="534" font-size="11" fill="#334155">• Repair Photo &amp; Inspector Name</text>
+  <text x="684" y="552" font-size="11" fill="#334155">• Cannot be silently deleted</text>
+
+  <!-- Arrow 5 -> 6 and 6 -> Citizen App (routed cleanly below Box 4) -->
+  <line x1="789" y1="376" x2="789" y2="420" stroke="#475569" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <path d="M 789 572 L 789 590 L 164 590 L 164 422" fill="none" stroke="#4F46E5" stroke-width="2.5" stroke-dasharray="6 4" marker-end="url(#arrowBlue)"/>
+  <text x="180" y="583" font-size="10.5" font-weight="700" fill="#4338CA">Live Status &amp; Repair Proof Sync Back to Citizen App</text>
+
+  <!-- Right Sidebar: Tech Stack -->
+  <text x="970" y="52" font-size="18" font-weight="800" fill="#0F172A">TECH STACK</text>
+  <line x1="970" y1="66" x2="1238" y2="66" stroke="#E2E8F0" stroke-width="2"/>
+
+  <rect x="970" y="84" width="268" height="106" rx="10" fill="#F8FAFC" stroke="#E2E8F0"/>
+  <text x="984" y="106" font-size="12" font-weight="800" fill="#4F46E5">CITIZEN MOBILE APP</text>
+  <text x="984" y="126" font-size="11.5" font-weight="700" fill="#0F172A">React Native + Expo (SDK 57)</text>
+  <text x="984" y="144" font-size="11" fill="#475569">• expo-camera (QR Scanner)</text>
+  <text x="984" y="160" font-size="11" fill="#475569">• expo-image-picker (Evidence)</text>
+  <text x="984" y="176" font-size="11" fill="#475569">• expo-location (GPS Verify)</text>
+
+  <rect x="970" y="204" width="268" height="92" rx="10" fill="#F8FAFC" stroke="#E2E8F0"/>
+  <text x="984" y="226" font-size="12" font-weight="800" fill="#1D4ED8">GOVT WEB DASHBOARD</text>
+  <text x="984" y="246" font-size="11.5" font-weight="700" fill="#0F172A">Next.js 15 + TypeScript</text>
+  <text x="984" y="264" font-size="11" fill="#475569">• Tailwind CSS + Lucide Icons</text>
+  <text x="984" y="280" font-size="11" fill="#475569">• qrcode.react (Site QR Codes)</text>
+
+  <rect x="970" y="310" width="268" height="92" rx="10" fill="#F8FAFC" stroke="#E2E8F0"/>
+  <text x="984" y="332" font-size="12" font-weight="800" fill="#854D0E">BACKEND &amp; LOGIC</text>
+  <text x="984" y="352" font-size="11.5" font-weight="700" fill="#0F172A">Node.js + Express REST API</text>
+  <text x="984" y="370" font-size="11" fill="#475569">• Multer (Multipart Uploads)</text>
+  <text x="984" y="386" font-size="11" fill="#475569">• Haversine Geo + Red-Flag Rules</text>
+
+  <rect x="970" y="416" width="268" height="86" rx="10" fill="#F8FAFC" stroke="#E2E8F0"/>
+  <text x="984" y="438" font-size="12" font-weight="800" fill="#065F46">DATABASE &amp; STORAGE</text>
+  <text x="984" y="458" font-size="11.5" font-weight="700" fill="#0F172A">Supabase (PostgreSQL)</text>
+  <text x="984" y="476" font-size="11" fill="#475569">• Public evidence-photos bucket</text>
+  <text x="984" y="492" font-size="11" fill="#475569">• Local Demo Store fallback</text>
+
+  <rect x="970" y="516" width="268" height="68" rx="10" fill="#EEF2FF" stroke="#C7D2FE"/>
+  <text x="984" y="538" font-size="12" font-weight="800" fill="#4338CA">CLOUD HOSTING (FREE TIER)</text>
+  <text x="984" y="556" font-size="11" fill="#334155">Vercel (Web) · Render (API)</text>
+  <text x="984" y="572" font-size="11" fill="#334155">Supabase Cloud · Expo Go / EAS</text>
+</svg>

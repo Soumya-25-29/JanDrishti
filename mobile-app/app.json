@@ -1,0 +1,46 @@
+{
+  "expo": {
+    "name": "JanDrishti",
+    "slug": "jandrishti-citizen",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "newArchEnabled": true,
+    "ios": {
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSCameraUsageDescription": "Capture photo evidence of public infrastructure issues.",
+        "NSLocationWhenInUseUsageDescription": "Verify your location near the public project site."
+      }
+    },
+    "android": {
+      "permissions": [
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION",
+        "CAMERA"
+      ],
+      "package": "com.jandrishti.citizen"
+    },
+    "plugins": [
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Allow JanDrishti to verify your proximity to the project site."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow JanDrishti to attach site evidence photos.",
+          "cameraPermission": "Allow JanDrishti to capture live site photos."
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow JanDrishti to scan project signboard QR codes."
+        }
+      ]
+    ]
+  }
+}
