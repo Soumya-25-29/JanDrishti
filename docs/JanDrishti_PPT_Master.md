@@ -108,5 +108,5 @@ This content preserves **100% of your mandatory Anti-Corruption Hackathon PPT te
 - **Heading:** `Thank you.`
 - **Closing Line:** `We welcome judge feedback, civic mentors, and municipal pilot partners to take JanDrishti from our working prototype to a live ward.`
 - **EMAIL:** `amitkumarrudra680@gmail.com`
-- **GITHUB:** `github.com/<your-username>/JanDrishti` *(update once pushed)*
-- **LIVE DEMO:** `<your-vercel-url>.vercel.app` *(update once deployed)*
+- **GITHUB:** `github.com/Soumya-25-29/JanDrishti`
+- **LIVE DEMO:** `https://jan-drishti-pi.vercel.app`

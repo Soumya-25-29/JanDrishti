@@ -1,6 +1,7 @@
 import type { Complaint, Expense, Milestone, Project } from './types';
 
-let currentApiUrl = process.env.EXPO_PUBLIC_API_URL || 'http://localhost:4000';
+let currentApiUrl =
+  process.env.EXPO_PUBLIC_API_URL || 'https://jandrishti-api-3dph.onrender.com';
 
 export function getApiUrl(): string {
   return currentApiUrl;
