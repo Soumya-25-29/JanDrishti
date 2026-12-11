@@ -10,43 +10,160 @@ const {
   recordAuditLog,
 } = require('../db');
 const { calculateDistanceMeters } = require('../redFlags');
+const {
+  classifyComplaintText,
+  findRelatedComplaints,
+  evaluateComplaintSlaAndNextStep,
+} = require('../nlp');
+const { enrichComplaintsList } = require('../complaintHelpers');
 
 const router = express.Router();
-const upload = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: 5 * 1024 * 1024 },
+
+const ALLOWED_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'application/pdf',
+]);
+
+function createUploadMiddleware(fieldName) {
+  const uploader = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 5 * 1024 * 1024 },
+    fileFilter: (_req, file, cb) => {
+      if (!ALLOWED_MIME_TYPES.has((file.mimetype || '').toLowerCase())) {
+        const err = new Error(
+          'Unsupported evidence file type. Allowed formats: JPG, PNG, WEBP, or PDF (max 5 MB).'
+        );
+        err.status = 400;
+        return cb(err);
+      }
+      cb(null, true);
+    },
+  }).single(fieldName);
+
+  return (req, res, next) => {
+    uploader(req, res, (err) => {
+      if (err) {
+        if (err.code === 'LIMIT_FILE_SIZE') {
+          err.status = 400;
+          err.message = 'Evidence file exceeds the 5 MB upload limit.';
+        } else if (!err.status) {
+          err.status = 400;
+        }
+        return next(err);
+      }
+      next();
+    });
+  };
+}
+
+async function loadComplaintContext() {
+  if (isSupabaseConfigured) {
+    const [cRes, pRes, aRes] = await Promise.all([
+      supabase.from('complaints').select('*').order('created_at', { ascending: false }),
+      supabase.from('projects').select('id, project_code, title, ward, category, latitude, longitude'),
+      supabase
+        .from('audit_logs')
+        .select('*')
+        .eq('entity_type', 'complaint')
+        .order('created_at', { ascending: false })
+        .limit(100),
+    ]);
+    if (cRes.error) throw new Error(cRes.error.message);
+    if (pRes.error) throw new Error(pRes.error.message);
+    return {
+      complaints: cRes.data || [],
+      projects: pRes.data || [],
+      auditLogs: aRes.data || [],
+    };
+  }
+
+  const db = readDemoDb();
+  return {
+    complaints: [...db.complaints].sort((a, b) => (b.created_at > a.created_at ? 1 : -1)),
+    projects: db.projects,
+    auditLogs: db.audit_logs || [],
+  };
+}
+
+// POST /api/complaints/classify (AI NLP classification + live duplicate check)
+router.post('/classify', async (req, res, next) => {
+  try {
+    const { description = '', issue_type = '', project_id = '' } = req.body || {};
+    if (!String(description).trim()) {
+      return res.status(400).json({ error: 'description is required for AI classification' });
+    }
+
+    const { complaints, projects, auditLogs } = await loadComplaintContext();
+    const enrichedExisting = enrichComplaintsList(complaints, projects, auditLogs, {
+      isPublicView: true,
+    });
+    const projectMap = Object.fromEntries(projects.map((p) => [p.id, p]));
+
+    const classification = classifyComplaintText(description, issue_type);
+    const relatedComplaints = findRelatedComplaints(
+      {
+        project_id,
+        description,
+        issue_type: classification.suggestedIssueType,
+        aiCategory: classification.aiCategory,
+      },
+      enrichedExisting,
+      projectMap
+    );
+
+    res.json({
+      classification,
+      relatedComplaints,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/complaints/track/:codeOrId (Citizen tracks status by Complaint ID)
+router.get('/track/:codeOrId', async (req, res, next) => {
+  try {
+    const raw = String(req.params.codeOrId || '').trim();
+    if (!raw) return res.status(400).json({ error: 'Complaint tracking code is required' });
+
+    const { complaints, projects, auditLogs } = await loadComplaintContext();
+    const enriched = enrichComplaintsList(complaints, projects, auditLogs, { isPublicView: true });
+    const lower = raw.toLowerCase();
+    const found = enriched.find(
+      (c) => c.complaint_code.toLowerCase() === lower || c.id.toLowerCase() === lower
+    );
+
+    if (!found) {
+      return res.status(404).json({ error: `No complaint found matching "${raw}"` });
+    }
+
+    res.json({ complaint: found });
+  } catch (err) {
+    next(err);
+  }
 });
 
 // GET /api/complaints
 router.get('/', async (req, res, next) => {
   try {
-    const { status, project_id, issue_type } = req.query;
-    let complaints = [];
-    let projects = [];
+    const {
+      status,
+      project_id,
+      issue_type,
+      aiCategory,
+      overdueOnly,
+      duplicatesOnly,
+      search,
+      public: publicParam,
+    } = req.query;
 
-    if (isSupabaseConfigured) {
-      const [cRes, pRes] = await Promise.all([
-        supabase.from('complaints').select('*').order('created_at', { ascending: false }),
-        supabase.from('projects').select('id, project_code, title, ward, category'),
-      ]);
-      if (cRes.error) throw new Error(cRes.error.message);
-      if (pRes.error) throw new Error(pRes.error.message);
-      complaints = cRes.data || [];
-      projects = pRes.data || [];
-    } else {
-      const db = readDemoDb();
-      complaints = [...db.complaints].sort((a, b) => (b.created_at > a.created_at ? 1 : -1));
-      projects = db.projects;
-    }
-
-    const projectMap = Object.fromEntries(projects.map((p) => [p.id, p]));
-    let enriched = complaints.map((c) => ({
-      ...c,
-      project_title: projectMap[c.project_id]?.title || 'Unknown Project',
-      project_code: projectMap[c.project_id]?.project_code || '',
-      project_ward: projectMap[c.project_id]?.ward || '',
-      project_category: projectMap[c.project_id]?.category || '',
-    }));
+    const { complaints, projects, auditLogs } = await loadComplaintContext();
+    let enriched = enrichComplaintsList(complaints, projects, auditLogs, {
+      isPublicView: publicParam === 'true',
+    });
 
     if (status && status !== 'All') {
       enriched = enriched.filter((c) => c.status === status);
@@ -57,6 +174,25 @@ router.get('/', async (req, res, next) => {
     if (issue_type && issue_type !== 'All') {
       enriched = enriched.filter((c) => c.issue_type === issue_type);
     }
+    if (aiCategory && aiCategory !== 'All') {
+      enriched = enriched.filter((c) => c.aiClassification?.aiCategory === aiCategory);
+    }
+    if (overdueOnly === 'true') {
+      enriched = enriched.filter((c) => c.isOverdue);
+    }
+    if (duplicatesOnly === 'true') {
+      enriched = enriched.filter((c) => c.relatedComplaints && c.relatedComplaints.length > 0);
+    }
+    if (search) {
+      const q = String(search).toLowerCase().trim();
+      enriched = enriched.filter(
+        (c) =>
+          c.complaint_code.toLowerCase().includes(q) ||
+          (c.project_code || '').toLowerCase().includes(q) ||
+          (c.project_title || '').toLowerCase().includes(q) ||
+          c.description.toLowerCase().includes(q)
+      );
+    }
 
     res.json({ complaints: enriched });
   } catch (err) {
@@ -64,11 +200,21 @@ router.get('/', async (req, res, next) => {
   }
 });
 
-// POST /api/complaints (Citizen submits complaint with optional photo & GPS)
-router.post('/', upload.single('photo'), async (req, res, next) => {
+// POST /api/complaints (Citizen submits complaint with optional photo/PDF, GPS & privacy mode)
+router.post('/', createUploadMiddleware('photo'), async (req, res, next) => {
   try {
-    const { project_id, citizen_name, citizen_phone, issue_type, description, latitude, longitude } =
-      req.body;
+    const {
+      project_id,
+      citizen_name,
+      citizen_phone,
+      issue_type,
+      description,
+      latitude,
+      longitude,
+      incident_date,
+      contact_preference,
+      confidentiality_mode,
+    } = req.body;
 
     if (!project_id || !issue_type || !description) {
       return res
@@ -81,20 +227,8 @@ router.post('/', upload.single('photo'), async (req, res, next) => {
       ? await uploadEvidencePhoto(req.file, baseUrl)
       : req.body.photo_url || null;
 
-    let project = null;
-    if (isSupabaseConfigured) {
-      const { data, error } = await supabase
-        .from('projects')
-        .select('id, project_code, latitude, longitude')
-        .eq('id', project_id)
-        .maybeSingle();
-      if (error) throw new Error(error.message);
-      project = data;
-    } else {
-      const db = readDemoDb();
-      project = db.projects.find((p) => p.id === project_id);
-    }
-
+    const { complaints, projects, auditLogs } = await loadComplaintContext();
+    const project = projects.find((p) => p.id === project_id);
     if (!project) {
       return res.status(404).json({ error: 'Referenced project not found' });
     }
@@ -104,12 +238,30 @@ router.post('/', upload.single('photo'), async (req, res, next) => {
     const distanceMeters = calculateDistanceMeters(lat, lng, project.latitude, project.longitude);
     const now = new Date().toISOString();
 
+    const mode =
+      confidentiality_mode ||
+      (citizen_name?.trim() ? 'standard' : 'anonymous');
+
+    let storedCitizenName = citizen_name?.trim() || 'Anonymous Citizen';
+    let storedPhone = citizen_phone?.trim() || null;
+    if (mode === 'anonymous') {
+      storedCitizenName = 'Anonymous Citizen';
+      storedPhone = null;
+    } else if (mode === 'restricted' && !citizen_name?.trim()) {
+      storedCitizenName = 'Confidential Reporter';
+    }
+
+    const aiClassification = classifyComplaintText(description, issue_type);
+    const evidenceValidation = req.file
+      ? `Validated ${req.file.mimetype} (${Math.max(1, Math.round(req.file.size / 1024))} KB)`
+      : null;
+
     const complaint = {
       id: crypto.randomUUID(),
       complaint_code: `CMP-${Math.floor(1000 + Math.random() * 9000)}`,
       project_id,
-      citizen_name: citizen_name?.trim() || 'Anonymous Citizen',
-      citizen_phone: citizen_phone?.trim() || null,
+      citizen_name: storedCitizenName,
+      citizen_phone: storedPhone,
       issue_type,
       description: String(description).trim(),
       photo_url: photoUrl,
@@ -125,47 +277,78 @@ router.post('/', upload.single('photo'), async (req, res, next) => {
       updated_at: now,
     };
 
+    const auditDetails = {
+      complaint_code: complaint.complaint_code,
+      project_code: project.project_code,
+      issue_type,
+      distance_from_site_meters: distanceMeters,
+      incident_date: incident_date || now.slice(0, 10),
+      contact_preference: contact_preference || (storedPhone ? 'Phone Update' : 'Portal Only'),
+      confidentiality_mode: mode,
+      ai_classification: aiClassification,
+      evidence_validation: evidenceValidation,
+    };
+
+    let savedRecord = complaint;
     if (isSupabaseConfigured) {
       const { data, error } = await supabase.from('complaints').insert(complaint).select().single();
       if (error) throw new Error(error.message);
-      await recordAuditLog({
-        entity_type: 'complaint',
-        entity_id: data.id,
-        action: 'COMPLAINT_SUBMITTED',
-        actor: complaint.citizen_name,
-        details: {
-          complaint_code: data.complaint_code,
-          project_code: project.project_code,
-          issue_type,
-          distance_from_site_meters: distanceMeters,
-        },
-      });
-      return res.status(201).json({ complaint: data });
+      savedRecord = data;
+    } else {
+      const db = readDemoDb();
+      db.complaints.unshift(complaint);
+      writeDemoDb(db);
     }
 
-    const db = readDemoDb();
-    db.complaints.unshift(complaint);
-    writeDemoDb(db);
     await recordAuditLog({
       entity_type: 'complaint',
-      entity_id: complaint.id,
+      entity_id: savedRecord.id,
       action: 'COMPLAINT_SUBMITTED',
-      actor: complaint.citizen_name,
-      details: {
-        complaint_code: complaint.complaint_code,
-        project_code: project.project_code,
-        issue_type,
-        distance_from_site_meters: distanceMeters,
+      actor: storedCitizenName,
+      details: auditDetails,
+    });
+
+    const projectMap = Object.fromEntries(projects.map((p) => [p.id, p]));
+    const relatedComplaints = findRelatedComplaints(
+      { ...savedRecord, aiCategory: aiClassification.aiCategory },
+      enrichComplaintsList(complaints, projects, auditLogs, { isPublicView: true }),
+      projectMap
+    );
+    const sla = evaluateComplaintSlaAndNextStep(savedRecord);
+
+    const responseComplaint = {
+      ...savedRecord,
+      project_title: project.title,
+      project_code: project.project_code,
+      project_ward: project.ward,
+      project_category: project.category,
+      aiClassification,
+      relatedComplaints,
+      incident_date: auditDetails.incident_date,
+      contact_preference: auditDetails.contact_preference,
+      confidentiality_mode: mode,
+      evidence_validation: evidenceValidation,
+      ...sla,
+    };
+
+    res.status(201).json({
+      complaint: responseComplaint,
+      acknowledgement: {
+        trackingCode: savedRecord.complaint_code,
+        submittedAt: savedRecord.created_at,
+        nextStep: sla.nextStep,
+        confidentialityMode: mode,
+        aiClassification,
+        relatedComplaints,
       },
     });
-    res.status(201).json({ complaint });
   } catch (err) {
     next(err);
   }
 });
 
 // PATCH /api/complaints/:id (Govt assigns inspector / updates status / resolves)
-router.patch('/:id', upload.single('resolution_photo'), async (req, res, next) => {
+router.patch('/:id', createUploadMiddleware('resolution_photo'), async (req, res, next) => {
   try {
     const { id } = req.params;
     const baseUrl = `${req.protocol}://${req.get('host')}`;

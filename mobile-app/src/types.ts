@@ -45,6 +45,26 @@ export interface Milestone {
   due_date: string | null;
 }
 
+export interface AiClassification {
+  aiCategory: string;
+  suggestedIssueType: string;
+  priority: 'High' | 'Medium' | 'Normal';
+  confidence: number;
+  matchedKeywords: string[];
+  method: string;
+  disclaimer: string;
+}
+
+export interface RelatedComplaint {
+  id: string;
+  complaint_code: string;
+  issue_type: string;
+  status: string;
+  similarityPercent: number;
+  reason: string;
+  descriptionPreview: string;
+}
+
 export interface Complaint {
   id: string;
   complaint_code: string;
@@ -62,4 +82,13 @@ export interface Complaint {
   resolution_note: string | null;
   resolution_photo_url: string | null;
   created_at: string;
+  aiClassification?: AiClassification;
+  relatedComplaints?: RelatedComplaint[];
+  daysOpen?: number;
+  isOverdue?: boolean;
+  escalationLevel?: string;
+  nextStep?: string;
+  incident_date?: string | null;
+  contact_preference?: string;
+  confidentiality_mode?: string;
 }

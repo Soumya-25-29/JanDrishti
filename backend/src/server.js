@@ -18,7 +18,14 @@ app.get('/', (req, res) => {
     ok: true,
     service: 'JanDrishti API',
     mode: isSupabaseConfigured ? 'supabase' : 'demo',
-    endpoints: ['/api/health', '/api/projects', '/api/complaints', '/api/analytics/summary'],
+    endpoints: [
+      '/api/health',
+      '/api/projects',
+      '/api/complaints',
+      '/api/complaints/classify',
+      '/api/complaints/track/:code',
+      '/api/analytics/summary',
+    ],
   });
 });
 
@@ -51,7 +58,8 @@ app.use('/api/analytics', analyticsRouter);
 
 app.use((err, req, res, _next) => {
   console.error('[JanDrishti API Error]:', err);
-  res.status(500).json({ error: err.message || 'Internal server error' });
+  const status = err.status || 500;
+  res.status(status).json({ error: err.message || 'Internal server error' });
 });
 
 app.listen(PORT, () => {

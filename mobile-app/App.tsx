@@ -41,6 +41,22 @@ export default function App() {
   const [apiInput, setApiInput] = useState(getApiUrl());
   const [qrOpen, setQrOpen] = useState(false);
   const [lookingUpCode, setLookingUpCode] = useState(false);
+  const [complaintSearch, setComplaintSearch] = useState('');
+
+  const handleTrackComplaintById = async () => {
+    const q = complaintSearch.trim();
+    if (!q) return;
+    try {
+      const res = await mobileApi.trackComplaint(q);
+      const c = res.complaint;
+      Alert.alert(
+        `${c.complaint_code} • ${c.status}`,
+        `AI Triage: ${c.aiClassification?.aiCategory || c.issue_type}\nNext Step: ${c.nextStep || 'In queue'}\nSLA: ${c.escalationLevel || 'Within SLA'}${c.resolution_note ? `\nGovt Action: ${c.resolution_note}` : ''}`
+      );
+    } catch {
+      Alert.alert('Not Found', `No complaint found matching "${q}".`);
+    }
+  };
 
   const handleOpenByCode = async (rawCode?: string) => {
     const code = (rawCode ?? search).trim();
@@ -308,13 +324,51 @@ export default function App() {
             }
           >
             <Text style={styles.feedHeading}>Live Public Grievance Tracker</Text>
-            {complaints.map((c) => (
+            <View style={styles.searchRow}>
+              <View style={[styles.searchBox, { flex: 1 }]}>
+                <Ionicons name="search" size={16} color="#94A3B8" />
+                <TextInput
+                  style={styles.searchInput}
+                  placeholder="Track by Complaint ID (e.g. CMP-1001)..."
+                  value={complaintSearch}
+                  onChangeText={setComplaintSearch}
+                  autoCapitalize="characters"
+                  returnKeyType="search"
+                  onSubmitEditing={handleTrackComplaintById}
+                />
+              </View>
+              <TouchableOpacity
+                style={styles.trackBtn}
+                onPress={handleTrackComplaintById}
+              >
+                <Text style={styles.trackBtnText}>Track</Text>
+              </TouchableOpacity>
+            </View>
+            {complaints
+              .filter((c) => {
+                const q = complaintSearch.trim().toLowerCase();
+                if (!q) return true;
+                return (
+                  c.complaint_code.toLowerCase().includes(q) ||
+                  (c.project_code || '').toLowerCase().includes(q) ||
+                  c.description.toLowerCase().includes(q)
+                );
+              })
+              .map((c) => (
               <View key={c.id} style={styles.card}>
                 <View style={styles.cardTop}>
                   <Text style={[styles.cardCode, { color: '#E11D48' }]}>
                     {c.complaint_code} • {c.issue_type}
                   </Text>
                   <Text style={styles.complaintStatus}>{c.status}</Text>
+                </View>
+                <View style={styles.tagRow}>
+                  {c.aiClassification && (
+                    <Text style={styles.aiPill}>AI: {c.aiClassification.aiCategory}</Text>
+                  )}
+                  {c.isOverdue && (
+                    <Text style={styles.overduePill}>{c.escalationLevel}</Text>
+                  )}
                 </View>
                 <Text style={styles.cardTitle}>
                   {c.project_code} — {c.project_title}
@@ -323,6 +377,10 @@ export default function App() {
 
                 {c.photo_url && (
                   <Image source={{ uri: c.photo_url }} style={styles.complaintImg} />
+                )}
+
+                {c.nextStep && (
+                  <Text style={styles.nextStepBox}>Next Step: {c.nextStep}</Text>
                 )}
 
                 {c.resolution_note && (
@@ -552,6 +610,42 @@ const styles = StyleSheet.create({
   footerInfo: { fontSize: 11, color: '#64748B', fontWeight: '600', flex: 1 },
   viewMore: { fontSize: 12, fontWeight: '800', color: '#4F46E5' },
   feedHeading: { fontSize: 16, fontWeight: '800', color: '#0F172A', marginBottom: 2 },
+  trackBtn: {
+    backgroundColor: '#4F46E5',
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    borderRadius: 12,
+    justifyContent: 'center',
+  },
+  trackBtnText: { color: '#FFFFFF', fontSize: 12, fontWeight: '800' },
+  tagRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6 },
+  aiPill: {
+    fontSize: 10,
+    fontWeight: '700',
+    backgroundColor: '#EEF2FF',
+    color: '#3730A3',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 8,
+  },
+  overduePill: {
+    fontSize: 10,
+    fontWeight: '800',
+    backgroundColor: '#FFF1F2',
+    color: '#BE123C',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 8,
+  },
+  nextStepBox: {
+    marginTop: 8,
+    backgroundColor: '#EEF2FF',
+    color: '#3730A3',
+    padding: 8,
+    borderRadius: 8,
+    fontSize: 11,
+    fontWeight: '600',
+  },
   complaintStatus: {
     fontSize: 11,
     fontWeight: '700',

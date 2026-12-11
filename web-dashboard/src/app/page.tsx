@@ -15,12 +15,18 @@ import {
   Eye,
   LogOut,
   History,
+  Sparkles,
+  Copy,
+  Clock,
+  Users,
+  Globe,
 } from 'lucide-react';
 import { api, formatINR } from '@/lib/api';
 import type { AnalyticsResponse, Complaint, Project } from '@/types';
 import ProjectDetailModal from '@/components/ProjectDetailModal';
 import CreateProjectModal from '@/components/CreateProjectModal';
 import ComplaintResolveModal from '@/components/ComplaintResolveModal';
+import CitizenPortal from '@/components/CitizenPortal';
 
 type Tab = 'overview' | 'projects' | 'complaints';
 
@@ -40,6 +46,7 @@ const STATUS_BADGE: Record<string, string> = {
 
 export default function GovtDashboardPage() {
   const [officerName, setOfficerName] = useState<string | null>(null);
+  const [citizenMode, setCitizenMode] = useState(false);
   const [passcode, setPasscode] = useState('jandrishti2026');
   const [loginName, setLoginName] = useState('Er. Nodal Officer');
   const [loginError, setLoginError] = useState<string | null>(null);
@@ -57,6 +64,9 @@ export default function GovtDashboardPage() {
   const [categoryFilter, setCategoryFilter] = useState('All');
   const [flaggedOnly, setFlaggedOnly] = useState(false);
   const [complaintStatusFilter, setComplaintStatusFilter] = useState('All');
+  const [complaintAiFilter, setComplaintAiFilter] = useState('All');
+  const [overdueComplaintsOnly, setOverdueComplaintsOnly] = useState(false);
+  const [duplicatesOnly, setDuplicatesOnly] = useState(false);
 
   // Modals
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
@@ -75,7 +85,12 @@ export default function GovtDashboardPage() {
           search,
           flaggedOnly,
         }),
-        api.getComplaints(complaintStatusFilter),
+        api.getComplaints({
+          status: complaintStatusFilter,
+          aiCategory: complaintAiFilter,
+          overdueOnly: overdueComplaintsOnly,
+          duplicatesOnly,
+        }),
       ]);
       setApiMode(healthRes.mode);
       setAnalytics(analyticsRes);
@@ -90,7 +105,15 @@ export default function GovtDashboardPage() {
     } finally {
       setLoading(false);
     }
-  }, [categoryFilter, search, flaggedOnly, complaintStatusFilter]);
+  }, [
+    categoryFilter,
+    search,
+    flaggedOnly,
+    complaintStatusFilter,
+    complaintAiFilter,
+    overdueComplaintsOnly,
+    duplicatesOnly,
+  ]);
 
   useEffect(() => {
     const saved = window.localStorage.getItem('jandrishti_officer');
@@ -115,6 +138,10 @@ export default function GovtDashboardPage() {
     }
   };
 
+  if (citizenMode) {
+    return <CitizenPortal onSwitchToOfficer={() => setCitizenMode(false)} />;
+  }
+
   if (!officerName) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 p-4">
@@ -126,12 +153,27 @@ export default function GovtDashboardPage() {
             <div>
               <h1 className="text-xl font-extrabold text-slate-900">JanDrishti</h1>
               <p className="text-xs font-medium text-slate-500">
-                Government Public Works & Anti-Corruption Portal
+                Smart Citizen Grievance & Anti-Corruption Platform
               </p>
             </div>
           </div>
 
-          <form onSubmit={handleLogin} className="mt-6 space-y-4">
+          <button
+            type="button"
+            onClick={() => setCitizenMode(true)}
+            className="mt-5 flex w-full items-center justify-center gap-2 rounded-xl border border-emerald-300 bg-emerald-50 py-2.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
+          >
+            <Globe className="h-4 w-4" />
+            Open Citizen Grievance Portal (Submit / Track — No Login)
+          </button>
+
+          <div className="my-5 flex items-center gap-2 text-[11px] font-semibold uppercase text-slate-400">
+            <div className="h-px flex-1 bg-slate-200" />
+            Government Officer Login
+            <div className="h-px flex-1 bg-slate-200" />
+          </div>
+
+          <form onSubmit={handleLogin} className="space-y-4">
             {loginError && (
               <div className="rounded-lg bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
                 {loginError}
@@ -201,6 +243,13 @@ export default function GovtDashboardPage() {
           </div>
 
           <div className="flex items-center gap-2">
+            <button
+              onClick={() => setCitizenMode(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+            >
+              <Globe className="h-3.5 w-3.5" />
+              Citizen View
+            </button>
             <button
               onClick={fetchAll}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
@@ -312,13 +361,13 @@ export default function GovtDashboardPage() {
                   {summary.openComplaintsCount}
                 </div>
                 <div className="mt-1 text-xs text-amber-700">
-                  {summary.resolvedComplaintsCount} resolved of {summary.totalComplaints} total
+                  {summary.overdueComplaintsCount ?? 0} overdue SLA (&gt;7d) • {summary.resolvedComplaintsCount}/{summary.totalComplaints} resolved
                 </div>
               </div>
             </div>
 
             <div className="grid gap-6 lg:grid-cols-3">
-              {/* Category Spend Breakdown */}
+              {/* Category Spend Breakdown + AI & Workload */}
               <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-2">
                 <h2 className="text-base font-bold text-slate-900">
                   Department Budget vs. Reported Spend
@@ -352,9 +401,54 @@ export default function GovtDashboardPage() {
                   })}
                 </div>
 
+                {/* AI Grievance Classification & Staff Workload */}
+                <div className="mt-7 grid gap-4 sm:grid-cols-2">
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+                    <h3 className="flex items-center gap-1.5 text-xs font-bold uppercase text-slate-700">
+                      <Sparkles className="h-3.5 w-3.5 text-indigo-600" />
+                      AI Grievance Breakdown (Review Aid)
+                    </h3>
+                    <div className="mt-2.5 space-y-1.5 text-xs">
+                      {(analytics.aiCategoryBreakdown || []).map((row) => (
+                        <div key={row.category} className="flex justify-between text-slate-700">
+                          <span>{row.category}</span>
+                          <strong className="text-indigo-700">{row.count}</strong>
+                        </div>
+                      ))}
+                      {(summary.duplicateFlaggedComplaintsCount ?? 0) > 0 && (
+                        <div className="mt-2 border-t border-slate-200 pt-1.5 text-[11px] font-semibold text-amber-800">
+                          {summary.duplicateFlaggedComplaintsCount} complaint(s) flagged with possible related duplicates
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+                    <h3 className="flex items-center gap-1.5 text-xs font-bold uppercase text-slate-700">
+                      <Users className="h-3.5 w-3.5 text-indigo-600" />
+                      Staff / Inspector Workload
+                    </h3>
+                    <div className="mt-2.5 space-y-1.5 text-xs">
+                      {(analytics.inspectorWorkload || []).map((w) => (
+                        <div key={w.inspector} className="flex items-center justify-between gap-2">
+                          <span className="truncate font-medium text-slate-800">{w.inspector}</span>
+                          <span className="shrink-0 text-slate-600">
+                            {w.openCount} open
+                            {w.overdueCount > 0 ? (
+                              <span className="ml-1 font-bold text-rose-600">({w.overdueCount} overdue)</span>
+                            ) : (
+                              ''
+                            )}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
                 {/* Flagged Watchlist */}
                 <h3 className="mt-7 text-sm font-bold text-slate-900">
-                  Priority Anomaly Watchlist
+                  Priority Anomaly Watchlist (Indicators for Human Audit)
                 </h3>
                 <div className="mt-3 space-y-2.5">
                   {projects
@@ -383,13 +477,19 @@ export default function GovtDashboardPage() {
                 </div>
               </div>
 
-              {/* Immutable Audit Log */}
+              {/* Immutable Audit Log + Retention */}
               <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
                 <h2 className="flex items-center gap-2 text-base font-bold text-slate-900">
                   <History className="h-4 w-4 text-indigo-600" />
                   Immutable Audit Trail
                 </h2>
-                <div className="mt-4 space-y-3">
+                {analytics.retentionPolicy && (
+                  <div className="mt-2 rounded-lg bg-indigo-50/70 px-3 py-2 text-[11px] text-indigo-900">
+                    Retention: <strong>{analytics.retentionPolicy.auditLogRetentionDays}d</strong> audit logs •{' '}
+                    <strong>{analytics.retentionPolicy.evidenceRetentionDays}d</strong> evidence • SLA &gt;{analytics.retentionPolicy.slaTargetDays}d escalation
+                  </div>
+                )}
+                <div className="mt-4 max-h-[460px] space-y-3 overflow-y-auto pr-1">
                   {analytics.recentAuditLogs.map((log) => (
                     <div
                       key={log.id}
@@ -537,84 +637,155 @@ export default function GovtDashboardPage() {
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
               <div>
                 <h2 className="text-base font-bold text-slate-900">
-                  Citizen Fraud & Quality Reports Queue
+                  Citizen Grievance & Fraud Triage Queue
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Reports submitted from the JanDrishti mobile app appear here with GPS & photo proof.
+                  Includes AI classification suggestions (human review required), duplicate alerts, & SLA overdue escalation.
                 </p>
               </div>
-              <select
-                value={complaintStatusFilter}
-                onChange={(e) => setComplaintStatusFilter(e.target.value)}
-                className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-              >
-                <option value="All">All Statuses</option>
-                <option value="Submitted">Submitted</option>
-                <option value="Under Review">Under Review</option>
-                <option value="Inspector Assigned">Inspector Assigned</option>
-                <option value="Action Taken">Action Taken</option>
-                <option value="Resolved">Resolved</option>
-              </select>
+              <div className="flex flex-wrap items-center gap-3">
+                <select
+                  value={complaintAiFilter}
+                  onChange={(e) => setComplaintAiFilter(e.target.value)}
+                  className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium"
+                >
+                  <option value="All">All AI Categories</option>
+                  <option value="Bribery Allegation">Bribery Allegation</option>
+                  <option value="Suspected Financial Irregularity">Suspected Financial Irregularity</option>
+                  <option value="Misuse of Authority">Misuse of Authority</option>
+                  <option value="Service Delay">Service Delay</option>
+                  <option value="Poor Quality">Poor Quality</option>
+                  <option value="Ghost Project">Ghost Project</option>
+                </select>
+                <select
+                  value={complaintStatusFilter}
+                  onChange={(e) => setComplaintStatusFilter(e.target.value)}
+                  className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium"
+                >
+                  <option value="All">All Statuses</option>
+                  <option value="Submitted">Submitted</option>
+                  <option value="Under Review">Under Review</option>
+                  <option value="Inspector Assigned">Inspector Assigned</option>
+                  <option value="Action Taken">Action Taken</option>
+                  <option value="Resolved">Resolved</option>
+                </select>
+                <label className="flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-rose-700">
+                  <input
+                    type="checkbox"
+                    checked={overdueComplaintsOnly}
+                    onChange={(e) => setOverdueComplaintsOnly(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded accent-rose-600"
+                  />
+                  Overdue SLA Only
+                </label>
+                <label className="flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-amber-800">
+                  <input
+                    type="checkbox"
+                    checked={duplicatesOnly}
+                    onChange={(e) => setDuplicatesOnly(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded accent-amber-600"
+                  />
+                  Related / Duplicates
+                </label>
+              </div>
             </div>
 
             <div className="grid gap-4 md:grid-cols-2">
-              {complaints.map((c) => (
-                <div
-                  key={c.id}
-                  className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
-                >
-                  <div>
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <span className="text-xs font-bold uppercase tracking-wider text-rose-600">
-                          {c.complaint_code} • {c.issue_type}
-                        </span>
-                        <h3 className="mt-0.5 text-base font-bold text-slate-900">
-                          {c.project_code} — {c.project_title}
-                        </h3>
+              {complaints.map((c) => {
+                const isPdf = c.photo_url && c.photo_url.toLowerCase().includes('.pdf');
+                return (
+                  <div
+                    key={c.id}
+                    className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
+                  >
+                    <div>
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <span className="text-xs font-bold uppercase tracking-wider text-rose-600">
+                            {c.complaint_code} • {c.issue_type}
+                          </span>
+                          <h3 className="mt-0.5 text-base font-bold text-slate-900">
+                            {c.project_code} — {c.project_title}
+                          </h3>
+                        </div>
+                        <div className="flex flex-col items-end gap-1">
+                          <span
+                            className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                              STATUS_BADGE[c.status] || 'bg-slate-100 text-slate-700'
+                            }`}
+                          >
+                            {c.status}
+                          </span>
+                          {c.isOverdue && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-700">
+                              <Clock className="h-3 w-3" />
+                              {c.escalationLevel}
+                            </span>
+                          )}
+                        </div>
                       </div>
-                      <span
-                        className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-                          STATUS_BADGE[c.status] || 'bg-slate-100 text-slate-700'
-                        }`}
-                      >
-                        {c.status}
-                      </span>
-                    </div>
 
-                    <p className="mt-2 text-sm text-slate-700">{c.description}</p>
-
-                    {c.photo_url && (
-                      <img
-                        src={c.photo_url}
-                        alt="Evidence"
-                        className="mt-3 h-40 w-full rounded-xl object-cover ring-1 ring-slate-200"
-                      />
-                    )}
-                  </div>
-
-                  <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs">
-                    <div className="flex flex-wrap items-center gap-3 text-slate-600">
-                      <span>By {c.citizen_name}</span>
-                      <span className="inline-flex items-center gap-1 font-semibold text-amber-700">
-                        <ThumbsUp className="h-3.5 w-3.5" /> {c.upvotes}
-                      </span>
-                      {c.distance_from_site_meters !== null && (
-                        <span className="inline-flex items-center gap-1 font-medium text-emerald-700">
-                          <MapPin className="h-3.5 w-3.5" /> {c.distance_from_site_meters}m away
-                        </span>
+                      {c.aiClassification && (
+                        <div className="mt-2 inline-flex flex-wrap items-center gap-1.5 rounded-lg bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-800">
+                          <Sparkles className="h-3 w-3" />
+                          AI: {c.aiClassification.aiCategory} ({Math.round(c.aiClassification.confidence * 100)}%) • Priority: {c.aiClassification.priority}
+                        </div>
                       )}
+
+                      <p className="mt-2 text-sm text-slate-700">{c.description}</p>
+
+                      {c.relatedComplaints && c.relatedComplaints.length > 0 && (
+                        <div className="mt-2.5 flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-900">
+                          <Copy className="h-3.5 w-3.5 shrink-0" />
+                          Possible related:{' '}
+                          {c.relatedComplaints
+                            .map((r) => `${r.complaint_code} (${r.similarityPercent}%)`)
+                            .join(', ')}
+                        </div>
+                      )}
+
+                      {c.photo_url &&
+                        (isPdf ? (
+                          <a
+                            href={c.photo_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="mt-3 inline-block rounded-lg bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700"
+                          >
+                            View Attached PDF Evidence →
+                          </a>
+                        ) : (
+                          <img
+                            src={c.photo_url}
+                            alt="Evidence"
+                            className="mt-3 h-40 w-full rounded-xl object-cover ring-1 ring-slate-200"
+                          />
+                        ))}
                     </div>
 
-                    <button
-                      onClick={() => setSelectedComplaint(c)}
-                      className="rounded-lg bg-indigo-600 px-3.5 py-1.5 font-semibold text-white hover:bg-indigo-700"
-                    >
-                      Inspect & Resolve
-                    </button>
+                    <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs">
+                      <div className="flex flex-wrap items-center gap-3 text-slate-600">
+                        <span>By {c.citizen_name}</span>
+                        <span className="inline-flex items-center gap-1 font-semibold text-amber-700">
+                          <ThumbsUp className="h-3.5 w-3.5" /> {c.upvotes}
+                        </span>
+                        {c.distance_from_site_meters !== null && (
+                          <span className="inline-flex items-center gap-1 font-medium text-emerald-700">
+                            <MapPin className="h-3.5 w-3.5" /> {c.distance_from_site_meters}m away
+                          </span>
+                        )}
+                      </div>
+
+                      <button
+                        onClick={() => setSelectedComplaint(c)}
+                        className="rounded-lg bg-indigo-600 px-3.5 py-1.5 font-semibold text-white hover:bg-indigo-700"
+                      >
+                        Inspect & Resolve
+                      </button>
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}

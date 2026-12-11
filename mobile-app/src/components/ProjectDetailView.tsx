@@ -176,9 +176,17 @@ export default function ProjectDetailView({ projectId, onBack, onGlobalRefresh }
                   </Text>
                   <Text style={styles.statusPill}>{c.status}</Text>
                 </View>
+                {c.aiClassification && (
+                  <Text style={styles.aiTag}>
+                    AI Triage: {c.aiClassification.aiCategory} • {c.escalationLevel || 'Within SLA'}
+                  </Text>
+                )}
                 <Text style={styles.complaintDesc}>{c.description}</Text>
                 {c.photo_url && (
                   <Image source={{ uri: c.photo_url }} style={styles.evidenceImg} />
+                )}
+                {c.nextStep && (
+                  <Text style={styles.nextStepNote}>Next Step: {c.nextStep}</Text>
                 )}
                 {c.resolution_note && (
                   <Text style={styles.resolutionNote}>
@@ -309,6 +317,16 @@ const styles = StyleSheet.create({
     borderRadius: 10,
   },
   complaintDesc: { fontSize: 13, color: '#334155', marginTop: 4 },
+  aiTag: { fontSize: 11, fontWeight: '700', color: '#4338CA', marginTop: 3 },
+  nextStepNote: {
+    marginTop: 6,
+    backgroundColor: '#EEF2FF',
+    color: '#3730A3',
+    fontSize: 11,
+    padding: 7,
+    borderRadius: 8,
+    fontWeight: '600',
+  },
   evidenceImg: { width: '100%', height: 150, borderRadius: 10, marginTop: 8 },
   resolutionNote: {
     marginTop: 8,

@@ -8,6 +8,7 @@ const {
   recordAuditLog,
 } = require('../db');
 const { evaluateProjectRedFlags } = require('../redFlags');
+const { enrichComplaintsList } = require('../complaintHelpers');
 
 const router = express.Router();
 
@@ -87,6 +88,7 @@ router.get('/:idOrCode', async (req, res, next) => {
     let milestones = [];
     let expenses = [];
     let complaints = [];
+    let auditLogs = [];
 
     if (isSupabaseConfigured) {
       const query = isUuid(rawIdOrCode)
@@ -96,14 +98,21 @@ router.get('/:idOrCode', async (req, res, next) => {
       if (error) throw new Error(error.message);
       project = data;
       if (project) {
-        const [mRes, eRes, cRes] = await Promise.all([
+        const [mRes, eRes, cRes, aRes] = await Promise.all([
           supabase.from('milestones').select('*').eq('project_id', project.id).order('due_date'),
           supabase.from('expenses').select('*').eq('project_id', project.id).order('expense_date', { ascending: false }),
           supabase.from('complaints').select('*').eq('project_id', project.id).order('created_at', { ascending: false }),
+          supabase
+            .from('audit_logs')
+            .select('*')
+            .eq('entity_type', 'complaint')
+            .order('created_at', { ascending: false })
+            .limit(100),
         ]);
         milestones = mRes.data || [];
         expenses = eRes.data || [];
         complaints = cRes.data || [];
+        auditLogs = aRes.data || [];
       }
     } else {
       const db = readDemoDb();
@@ -119,6 +128,7 @@ router.get('/:idOrCode', async (req, res, next) => {
         complaints = db.complaints
           .filter((c) => c.project_id === project.id)
           .sort((a, b) => (b.created_at > a.created_at ? 1 : -1));
+        auditLogs = db.audit_logs || [];
       }
     }
 
@@ -126,6 +136,9 @@ router.get('/:idOrCode', async (req, res, next) => {
       return res.status(404).json({ error: 'Project not found' });
     }
 
+    const enrichedComplaints = enrichComplaintsList(complaints, [project], auditLogs, {
+      isPublicView: req.query.public === 'true',
+    });
     const audit = evaluateProjectRedFlags(project, complaints);
     res.json({
       project: {
@@ -136,7 +149,7 @@ router.get('/:idOrCode', async (req, res, next) => {
       },
       milestones,
       expenses: expenses.map((e) => ({ ...e, amount: Number(e.amount) })),
-      complaints,
+      complaints: enrichedComplaints,
     });
   } catch (err) {
     next(err);

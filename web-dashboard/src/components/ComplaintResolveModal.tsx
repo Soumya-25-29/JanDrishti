@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { X, MapPin, ThumbsUp, ShieldAlert } from 'lucide-react';
+import { X, MapPin, ThumbsUp, ShieldAlert, Sparkles, Copy, Clock, Lock } from 'lucide-react';
 import { api } from '@/lib/api';
 import type { Complaint } from '@/types';
 
@@ -37,6 +37,9 @@ export default function ComplaintResolveModal({
 
   if (!complaint) return null;
 
+  const isPdfEvidence =
+    complaint.photo_url && complaint.photo_url.toLowerCase().includes('.pdf');
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
@@ -65,9 +68,17 @@ export default function ComplaintResolveModal({
       <div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white shadow-2xl">
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
           <div>
-            <span className="text-xs font-bold uppercase tracking-wider text-rose-600">
-              {complaint.complaint_code} • {complaint.issue_type}
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-bold uppercase tracking-wider text-rose-600">
+                {complaint.complaint_code} • {complaint.issue_type}
+              </span>
+              {complaint.isOverdue && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2 py-0.5 text-[11px] font-bold text-rose-700">
+                  <Clock className="h-3 w-3" />
+                  {complaint.escalationLevel}
+                </span>
+              )}
+            </div>
             <h2 className="text-lg font-bold text-slate-900">{complaint.project_title}</h2>
           </div>
           <button
@@ -89,7 +100,16 @@ export default function ComplaintResolveModal({
                 <ThumbsUp className="h-3 w-3" /> {complaint.upvotes} local confirmations
               </span>
             </div>
-            <p className="mt-2 text-slate-800">{complaint.description}</p>
+
+            <div className="mt-1.5 flex flex-wrap gap-3 text-[11px] text-slate-500">
+              <span>Incident Date: {complaint.incident_date || 'N/A'}</span>
+              <span className="inline-flex items-center gap-1">
+                <Lock className="h-3 w-3" />
+                Privacy: {complaint.confidentiality_mode || 'standard'} ({complaint.contact_preference || 'Portal Only'})
+              </span>
+            </div>
+
+            <p className="mt-2.5 text-slate-800">{complaint.description}</p>
 
             {complaint.distance_from_site_meters !== null && (
               <div className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700 ring-1 ring-emerald-200">
@@ -104,16 +124,67 @@ export default function ComplaintResolveModal({
             {complaint.photo_url && (
               <div className="mt-3">
                 <div className="mb-1 text-xs font-semibold text-slate-600">
-                  Citizen Submitted Photo Evidence:
+                  Citizen Submitted Evidence {complaint.evidence_validation ? `(${complaint.evidence_validation})` : ''}:
                 </div>
-                <img
-                  src={complaint.photo_url}
-                  alt="Citizen complaint evidence"
-                  className="max-h-56 w-full rounded-lg object-cover ring-1 ring-slate-200"
-                />
+                {isPdfEvidence ? (
+                  <a
+                    href={complaint.photo_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center rounded-lg bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+                  >
+                    Open Attached PDF Document →
+                  </a>
+                ) : (
+                  <img
+                    src={complaint.photo_url}
+                    alt="Citizen complaint evidence"
+                    className="max-h-56 w-full rounded-lg object-cover ring-1 ring-slate-200"
+                  />
+                )}
               </div>
             )}
           </div>
+
+          {complaint.aiClassification && (
+            <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5 text-xs">
+              <div className="flex items-center justify-between font-bold text-indigo-900">
+                <span className="inline-flex items-center gap-1.5">
+                  <Sparkles className="h-3.5 w-3.5" />
+                  AI Triage Suggestion: {complaint.aiClassification.aiCategory}
+                </span>
+                <span>
+                  {Math.round(complaint.aiClassification.confidence * 100)}% confidence • Priority:{' '}
+                  {complaint.aiClassification.priority}
+                </span>
+              </div>
+              {complaint.aiClassification.matchedKeywords.length > 0 && (
+                <div className="mt-1 text-indigo-700">
+                  Matched keywords: {complaint.aiClassification.matchedKeywords.join(', ')}
+                </div>
+              )}
+              <div className="mt-1 font-medium text-slate-600">
+                {complaint.aiClassification.disclaimer}
+              </div>
+            </div>
+          )}
+
+          {complaint.relatedComplaints && complaint.relatedComplaints.length > 0 && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900">
+              <div className="flex items-center gap-1.5 font-bold">
+                <Copy className="h-3.5 w-3.5" />
+                Possible Duplicate / Related Submissions ({complaint.relatedComplaints.length})
+              </div>
+              <div className="mt-1.5 space-y-1">
+                {complaint.relatedComplaints.map((rel) => (
+                  <div key={rel.id} className="rounded bg-white/80 px-2.5 py-1.5">
+                    <strong>{rel.complaint_code}</strong> ({rel.similarityPercent}% match • {rel.reason}) —{' '}
+                    <span className="text-slate-600">{rel.descriptionPreview}...</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           <form onSubmit={handleSubmit} className="space-y-3">
             {error && (
@@ -132,7 +203,7 @@ export default function ComplaintResolveModal({
                   <option value="Inspector Assigned">Inspector Assigned</option>
                   <option value="Action Taken">Action Taken</option>
                   <option value="Resolved">Resolved</option>
-                  <option value="Rejected">Rejected</option>
+                  <option value="Rejected">Rejected (Duplicate / Unverified)</option>
                 </select>
               </div>
               <div>
@@ -164,11 +235,11 @@ export default function ComplaintResolveModal({
 
             <div>
               <label className="block text-xs font-semibold text-slate-600">
-                Upload Repair / Inspection Proof Photo (Optional)
+                Upload Repair / Inspection Proof (JPG, PNG, WEBP, or PDF — Optional)
               </label>
               <input
                 type="file"
-                accept="image/*"
+                accept="image/jpeg,image/png,image/webp,application/pdf"
                 onChange={(e) => setProofFile(e.target.files?.[0] || null)}
                 className="mt-1 block w-full text-xs text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-indigo-50 file:px-3 file:py-1.5 file:font-semibold file:text-indigo-700 hover:file:bg-indigo-100"
               />

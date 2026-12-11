@@ -1,4 +1,11 @@
-import type { Complaint, Expense, Milestone, Project } from './types';
+import type {
+  AiClassification,
+  Complaint,
+  Expense,
+  Milestone,
+  Project,
+  RelatedComplaint,
+} from './types';
 
 let currentApiUrl =
   process.env.EXPO_PUBLIC_API_URL || 'https://jandrishti-api-3dph.onrender.com';
@@ -40,9 +47,26 @@ export const mobileApi = {
       milestones: Milestone[];
       expenses: Expense[];
       complaints: Complaint[];
-    }>(`/api/projects/${idOrCode}`),
+    }>(`/api/projects/${idOrCode}?public=true`),
 
-  getComplaints: () => req<{ complaints: Complaint[] }>('/api/complaints'),
+  getComplaints: () => req<{ complaints: Complaint[] }>('/api/complaints?public=true'),
+
+  trackComplaint: (code: string) =>
+    req<{ complaint: Complaint }>(`/api/complaints/track/${encodeURIComponent(code)}`),
+
+  classifyComplaint: (payload: {
+    description: string;
+    issue_type?: string;
+    project_id?: string;
+  }) =>
+    req<{
+      classification: AiClassification;
+      relatedComplaints: RelatedComplaint[];
+    }>('/api/complaints/classify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
 
   upvoteComplaint: (id: string) =>
     req<{ complaint: Complaint }>(`/api/complaints/${id}/upvote`, { method: 'POST' }),
@@ -53,6 +77,9 @@ export const mobileApi = {
     citizen_phone?: string;
     issue_type: string;
     description: string;
+    incident_date?: string;
+    contact_preference?: string;
+    confidentiality_mode?: 'anonymous' | 'restricted' | 'standard';
     latitude?: number | null;
     longitude?: number | null;
     photoUri?: string | null;
@@ -61,6 +88,13 @@ export const mobileApi = {
     formData.append('project_id', payload.project_id);
     formData.append('issue_type', payload.issue_type);
     formData.append('description', payload.description);
+    if (payload.incident_date) formData.append('incident_date', payload.incident_date);
+    if (payload.contact_preference) {
+      formData.append('contact_preference', payload.contact_preference);
+    }
+    if (payload.confidentiality_mode) {
+      formData.append('confidentiality_mode', payload.confidentiality_mode);
+    }
     if (payload.citizen_name) formData.append('citizen_name', payload.citizen_name);
     if (payload.citizen_phone) formData.append('citizen_phone', payload.citizen_phone);
     if (payload.latitude !== null && payload.latitude !== undefined) {
@@ -73,7 +107,8 @@ export const mobileApi = {
     if (payload.photoUri) {
       const filename = payload.photoUri.split('/').pop() || 'evidence.jpg';
       const extMatch = /\.(\w+)$/.exec(filename);
-      const mimeType = extMatch ? `image/${extMatch[1]}` : 'image/jpeg';
+      const ext = extMatch ? extMatch[1].toLowerCase() : 'jpeg';
+      const mimeType = ext === 'pdf' ? 'application/pdf' : `image/${ext === 'jpg' ? 'jpeg' : ext}`;
       formData.append('photo', {
         uri: payload.photoUri,
         name: filename,
@@ -87,6 +122,16 @@ export const mobileApi = {
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to submit complaint');
-    return data as { complaint: Complaint };
+    return data as {
+      complaint: Complaint;
+      acknowledgement: {
+        trackingCode: string;
+        submittedAt: string;
+        nextStep: string;
+        confidentialityMode: string;
+        aiClassification: AiClassification;
+        relatedComplaints: RelatedComplaint[];
+      };
+    };
   },
 };

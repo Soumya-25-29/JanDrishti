@@ -76,10 +76,53 @@ export const api = {
       }
     ),
 
-  getComplaints: (status?: string) => {
-    const qs = status && status !== 'All' ? `?status=${encodeURIComponent(status)}` : '';
-    return request<{ complaints: import('@/types').Complaint[] }>(`/api/complaints${qs}`);
+  getComplaints: (params?: {
+    status?: string;
+    overdueOnly?: boolean;
+    duplicatesOnly?: boolean;
+    aiCategory?: string;
+    publicView?: boolean;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.status && params.status !== 'All') qs.set('status', params.status);
+    if (params?.overdueOnly) qs.set('overdueOnly', 'true');
+    if (params?.duplicatesOnly) qs.set('duplicatesOnly', 'true');
+    if (params?.aiCategory && params.aiCategory !== 'All') qs.set('aiCategory', params.aiCategory);
+    if (params?.publicView) qs.set('public', 'true');
+    const query = qs.toString() ? `?${qs.toString()}` : '';
+    return request<{ complaints: import('@/types').Complaint[] }>(`/api/complaints${query}`);
   },
+
+  classifyComplaint: (payload: { description: string; issue_type?: string; project_id?: string }) =>
+    request<{
+      classification: import('@/types').AiClassification;
+      relatedComplaints: import('@/types').RelatedComplaint[];
+    }>('/api/complaints/classify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  trackComplaint: (codeOrId: string) =>
+    request<{ complaint: import('@/types').Complaint }>(
+      `/api/complaints/track/${encodeURIComponent(codeOrId)}`
+    ),
+
+  submitCitizenComplaint: (formData: FormData) =>
+    request<{
+      complaint: import('@/types').Complaint;
+      acknowledgement: {
+        trackingCode: string;
+        submittedAt: string;
+        nextStep: string;
+        confidentialityMode: string;
+        aiClassification: import('@/types').AiClassification;
+        relatedComplaints: import('@/types').RelatedComplaint[];
+      };
+    }>('/api/complaints', {
+      method: 'POST',
+      body: formData,
+    }),
 
   updateComplaint: (id: string, formData: FormData) =>
     request<{ complaint: import('@/types').Complaint }>(`/api/complaints/${id}`, {
