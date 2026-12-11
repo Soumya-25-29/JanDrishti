@@ -519,52 +519,52 @@ const SERVICE_CATEGORY_RULES = [
   {
     category: 'Police & Law Enforcement',
     phrases: ['police station', 'traffic police', 'passport verification', 'refused fir'],
-    keywords: ['police', 'fir', 'constable', 'thana', 'challan', 'arrest', 'passport', 'traffic'],
+    keywords: ['police', 'fir', 'constable', 'thana', 'challan', 'arrest', 'passport', 'traffic', 'patrol', 'lockup'],
   },
   {
     category: 'Land & Revenue',
-    phrases: ['land record', 'caste certificate', 'income certificate', 'mutation pending'],
-    keywords: ['land', 'patta', 'mutation', 'tehsil', 'tahsildar', 'registry', 'revenue', 'plot', 'demarcation', 'ror', 'domicile'],
+    phrases: ['land record', 'caste certificate', 'income certificate', 'residence certificate', 'mutation pending'],
+    keywords: ['land', 'patta', 'mutation', 'tehsil', 'tahsildar', 'registry', 'revenue', 'plot', 'demarcation', 'ror', 'domicile', 'certificate'],
   },
   {
     category: 'Transport & RTO',
     phrases: ['driving license', 'driving licence', 'vehicle registration', 'fitness certificate'],
-    keywords: ['rto', 'license', 'licence', 'driving', 'vehicle', 'permit', 'transport', 'bus'],
+    keywords: ['rto', 'license', 'licence', 'driving', 'vehicle', 'permit', 'transport', 'bus', 'auto', 'bike', 'car'],
   },
   {
     category: 'Ration & Welfare Schemes',
-    phrases: ['ration card', 'old age pension', 'welfare scheme'],
-    keywords: ['ration', 'pds', 'dealer', 'rice', 'kerosene', 'pension', 'awas', 'subsidy', 'welfare', 'beneficiary', 'scheme'],
+    phrases: ['ration card', 'old age pension', 'welfare scheme', 'widow pension'],
+    keywords: ['ration', 'pds', 'dealer', 'rice', 'wheat', 'kerosene', 'pension', 'awas', 'subsidy', 'welfare', 'beneficiary', 'scheme', 'grain'],
   },
   {
     category: 'Electricity',
-    phrases: ['power cut', 'street light', 'electric bill', 'electricity connection'],
-    keywords: ['electricity', 'power', 'transformer', 'pole', 'wire', 'voltage', 'meter', 'outage', 'blackout', 'feeder', 'streetlight'],
+    phrases: ['power cut', 'street light', 'electric bill', 'electricity connection', 'no current'],
+    keywords: ['electricity', 'electric', 'power', 'current', 'bijli', 'transformer', 'pole', 'wire', 'voltage', 'meter', 'outage', 'blackout', 'feeder', 'streetlight'],
   },
   {
     category: 'Water & Sanitation',
-    phrases: ['water supply', 'drinking water', 'overhead tank', 'water meter', 'pipe leak'],
-    keywords: ['water', 'pipeline', 'pipe', 'tank', 'tap', 'borewell', 'sewage', 'drain', 'drainage', 'sanitation', 'toilet', 'leak', 'leaking'],
+    phrases: ['water supply', 'drinking water', 'overhead tank', 'water meter', 'pipe leak', 'no water'],
+    keywords: ['water', 'pani', 'pipeline', 'pipe', 'tank', 'tap', 'borewell', 'handpump', 'sewage', 'sewer', 'drain', 'drainage', 'sanitation', 'toilet', 'leak', 'leaking'],
   },
   {
     category: 'Health',
     phrases: ['health centre', 'primary health', 'medical supply', 'hospital bed'],
-    keywords: ['hospital', 'clinic', 'doctor', 'medicine', 'phc', 'ambulance', 'nurse', 'maternity', 'icu', 'pharmacy', 'patient', 'medical', 'health'],
+    keywords: ['hospital', 'clinic', 'doctor', 'medicine', 'tablet', 'phc', 'ambulance', 'nurse', 'maternity', 'icu', 'pharmacy', 'patient', 'medical', 'health', 'injection'],
   },
   {
     category: 'Education',
     phrases: ['mid day meal', 'high school', 'school building', 'smart classroom'],
-    keywords: ['school', 'college', 'teacher', 'classroom', 'scholarship', 'textbook', 'uniform', 'student', 'headmaster', 'lab'],
+    keywords: ['school', 'college', 'teacher', 'classroom', 'scholarship', 'textbook', 'uniform', 'student', 'headmaster', 'lab', 'exam', 'hostel'],
   },
   {
     category: 'Municipal & Urban Services',
-    phrases: ['birth certificate', 'death certificate', 'garbage collection', 'trade license'],
-    keywords: ['garbage', 'waste', 'municipal', 'municipality', 'corporation', 'sweeping', 'park', 'birth', 'death'],
+    phrases: ['birth certificate', 'death certificate', 'garbage collection', 'trade license', 'property tax'],
+    keywords: ['garbage', 'trash', 'waste', 'municipal', 'municipality', 'corporation', 'sweeping', 'mosquito', 'stray', 'park', 'birth', 'death'],
   },
   {
     category: 'Public Works & Roads',
-    phrases: ['road work', 'public work', 'incomplete road', 'street repair'],
-    keywords: ['road', 'highway', 'asphalt', 'bitumen', 'footpath', 'pothole', 'culvert', 'bridge', 'paving', 'resurfacing', 'pwd', 'flyover', 'construction'],
+    phrases: ['road work', 'public work', 'incomplete road', 'street repair', 'broken road'],
+    keywords: ['road', 'highway', 'asphalt', 'bitumen', 'footpath', 'pothole', 'culvert', 'bridge', 'paving', 'resurfacing', 'pwd', 'flyover', 'construction', 'street'],
   },
 ];
 

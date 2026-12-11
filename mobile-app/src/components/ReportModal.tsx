@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -26,18 +26,22 @@ const SERVICE_CATEGORIES = [
   'Health',
   'Land & Revenue',
   'Police & Law Enforcement',
+  'Transport & RTO',
+  'Ration & Welfare Schemes',
   'Other',
 ];
 
 const LOCAL_HINTS: Array<{ category: string; words: string[] }> = [
-  { category: 'Police & Law Enforcement', words: ['police', 'fir', 'thana', 'constable', 'traffic', 'challan', 'passport'] },
-  { category: 'Land & Revenue', words: ['land', 'patta', 'mutation', 'tehsil', 'registry', 'revenue', 'plot', 'caste', 'income certificate'] },
-  { category: 'Electricity', words: ['electricity', 'power', 'transformer', 'voltage', 'meter', 'outage', 'blackout', 'streetlight', 'wire'] },
-  { category: 'Water & Sanitation', words: ['water', 'pipeline', 'pipe', 'tank', 'tap', 'borewell', 'sewage', 'drain', 'drainage', 'sanitation', 'toilet', 'leak'] },
-  { category: 'Health', words: ['hospital', 'clinic', 'doctor', 'medicine', 'phc', 'ambulance', 'nurse', 'medical', 'health', 'patient'] },
-  { category: 'Education', words: ['school', 'college', 'teacher', 'classroom', 'scholarship', 'student', 'textbook'] },
-  { category: 'Municipal & Urban Services', words: ['garbage', 'waste', 'municipal', 'corporation', 'sweeping', 'birth', 'death'] },
-  { category: 'Public Works & Roads', words: ['road', 'highway', 'asphalt', 'bitumen', 'footpath', 'pothole', 'culvert', 'bridge', 'pwd', 'construction'] },
+  { category: 'Police & Law Enforcement', words: ['police', 'fir', 'thana', 'constable', 'traffic', 'challan', 'passport', 'patrol', 'lockup'] },
+  { category: 'Land & Revenue', words: ['land', 'patta', 'mutation', 'tehsil', 'tahsildar', 'registry', 'revenue', 'plot', 'demarcation', 'caste', 'income certificate', 'domicile', 'ror'] },
+  { category: 'Transport & RTO', words: ['rto', 'driving license', 'driving licence', 'license', 'licence', 'vehicle', 'permit', 'transport', 'bus', 'auto'] },
+  { category: 'Ration & Welfare Schemes', words: ['ration', 'pds', 'dealer', 'rice', 'wheat', 'kerosene', 'pension', 'awas', 'welfare', 'subsidy', 'scheme', 'grain'] },
+  { category: 'Electricity', words: ['electricity', 'electric', 'power', 'current', 'bijli', 'transformer', 'pole', 'wire', 'voltage', 'meter', 'outage', 'blackout', 'streetlight'] },
+  { category: 'Water & Sanitation', words: ['water', 'pani', 'pipeline', 'pipe', 'tank', 'tap', 'borewell', 'handpump', 'sewage', 'sewer', 'drain', 'drainage', 'sanitation', 'toilet', 'leak'] },
+  { category: 'Health', words: ['hospital', 'clinic', 'doctor', 'medicine', 'tablet', 'phc', 'ambulance', 'nurse', 'medical', 'health', 'patient', 'injection', 'icu'] },
+  { category: 'Education', words: ['school', 'college', 'teacher', 'classroom', 'scholarship', 'student', 'textbook', 'exam', 'hostel', 'midday'] },
+  { category: 'Municipal & Urban Services', words: ['garbage', 'trash', 'waste', 'municipal', 'municipality', 'corporation', 'sweeping', 'mosquito', 'park', 'birth certificate', 'death certificate', 'property tax'] },
+  { category: 'Public Works & Roads', words: ['road', 'highway', 'asphalt', 'bitumen', 'footpath', 'pothole', 'culvert', 'bridge', 'pwd', 'construction', 'street repair'] },
 ];
 
 const PROJECT_DEFAULT_CAT: Record<string, string> = {
@@ -48,21 +52,21 @@ const PROJECT_DEFAULT_CAT: Record<string, string> = {
   Drainage: 'Water & Sanitation',
 };
 
-function detectLocalCategory(text: string): string | null {
+function detectLocalCategory(text: string): { category: string; matched: string[] } | null {
   const lower = text.toLowerCase();
   let best: string | null = null;
-  let maxHits = 0;
+  let bestMatched: string[] = [];
   for (const h of LOCAL_HINTS) {
-    let hits = 0;
+    const matched: string[] = [];
     for (const w of h.words) {
-      if (lower.includes(w)) hits += 1;
+      if (lower.includes(w)) matched.push(w);
     }
-    if (hits > maxHits) {
-      maxHits = hits;
+    if (matched.length > bestMatched.length) {
+      bestMatched = matched;
       best = h.category;
     }
   }
-  return best;
+  return best ? { category: best, matched: bestMatched.slice(0, 3) } : null;
 }
 
 const PRIVACY_OPTIONS: Array<{ id: 'anonymous' | 'confidential' | 'identified'; label: string }> = [
@@ -101,6 +105,8 @@ export default function ReportModal({ visible, project = null, projects = [], on
   const [serviceCategory, setServiceCategory] = useState(defaultCat);
   const [manualCategoryLock, setManualCategoryLock] = useState(false);
   const [aiDetectedCat, setAiDetectedCat] = useState<string | null>(null);
+  const [aiMatchedWords, setAiMatchedWords] = useState<string[]>([]);
+  const [aiAnalyzing, setAiAnalyzing] = useState(false);
   const [incidentDate, setIncidentDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [description, setDescription] = useState('');
   const [namedOfficial, setNamedOfficial] = useState('');
@@ -120,9 +126,36 @@ export default function ReportModal({ visible, project = null, projects = [], on
 
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const runPrecheck = async (textVal?: string) => {
+  useEffect(() => {
+    if (visible) {
+      const nextDefault = project
+        ? PROJECT_DEFAULT_CAT[project.category] || 'Public Works & Roads'
+        : 'Public Works & Roads';
+      setServiceCategory(nextDefault);
+      setDepartment(project?.officer_department || '');
+      setLocationDetail(project?.ward || '');
+      setSelectedProjId(project?.id || '');
+      setManualCategoryLock(false);
+      setAiDetectedCat(null);
+      setAiMatchedWords([]);
+    }
+  }, [visible, project]);
+
+  const runPrecheck = async (textVal?: string, forceUnlock = false) => {
     const val = (textVal ?? description).trim();
     if (!val) return;
+
+    const locked = forceUnlock ? false : manualCategoryLock;
+    if (forceUnlock) setManualCategoryLock(false);
+
+    const localHit = detectLocalCategory(val);
+    if (!locked && localHit) {
+      setServiceCategory(localHit.category);
+      setAiDetectedCat(localHit.category);
+      setAiMatchedWords(localHit.matched);
+    }
+
+    setAiAnalyzing(true);
     try {
       const res = await mobileApi.precheckComplaint({
         description: val,
@@ -132,7 +165,7 @@ export default function ReportModal({ visible, project = null, projects = [], on
       setPiiWarnings(res.piiDetected);
       setSuggestedProj(res.suggestedProject);
       if (
-        !manualCategoryLock &&
+        !locked &&
         res.suggestedServiceCategory?.auto_detected &&
         res.suggestedServiceCategory.service_category
       ) {
@@ -141,28 +174,35 @@ export default function ReportModal({ visible, project = null, projects = [], on
           : 'Other';
         setServiceCategory(picked);
         setAiDetectedCat(picked);
+        if (res.suggestedServiceCategory.matched_keywords?.length) {
+          setAiMatchedWords(res.suggestedServiceCategory.matched_keywords);
+        }
       }
     } catch {
       // Optional server check; local detection already runs
+    } finally {
+      setAiAnalyzing(false);
     }
   };
 
   const handleDescriptionChange = (text: string) => {
     setDescription(text);
     if (!manualCategoryLock) {
-      const localCat = detectLocalCategory(text);
-      if (localCat) {
-        setServiceCategory(localCat);
-        setAiDetectedCat(localCat);
+      const localHit = detectLocalCategory(text);
+      if (localHit) {
+        setServiceCategory(localHit.category);
+        setAiDetectedCat(localHit.category);
+        setAiMatchedWords(localHit.matched);
       } else if (!text.trim()) {
         setAiDetectedCat(null);
+        setAiMatchedWords([]);
       }
     }
     if (debounceRef.current) clearTimeout(debounceRef.current);
-    if (text.trim().length >= 4) {
+    if (text.trim().length >= 3) {
       debounceRef.current = setTimeout(() => {
         runPrecheck(text);
-      }, 450);
+      }, 350);
     }
   };
 
@@ -292,24 +332,25 @@ export default function ReportModal({ visible, project = null, projects = [], on
             onBlur={() => runPrecheck()}
           />
 
-          {aiDetectedCat && (
-            <View style={styles.aiPillRow}>
+          <View style={styles.aiPillRow}>
+            {aiAnalyzing ? (
+              <ActivityIndicator size="small" color="#4338CA" />
+            ) : (
               <Ionicons name="sparkles" size={14} color="#4338CA" />
-              <Text style={styles.aiPillText}>
-                AI Auto-Selected: {aiDetectedCat}
-              </Text>
-              {manualCategoryLock && (
-                <TouchableOpacity
-                  onPress={() => {
-                    setManualCategoryLock(false);
-                    setServiceCategory(aiDetectedCat);
-                  }}
-                >
-                  <Text style={styles.aiResetLink}>Use AI Pick</Text>
-                </TouchableOpacity>
-              )}
-            </View>
-          )}
+            )}
+            <Text style={styles.aiPillText}>
+              {aiAnalyzing
+                ? 'AI identifying Service Category...'
+                : aiDetectedCat
+                  ? `AI Identified: ${aiDetectedCat}${aiMatchedWords.length ? ` (${aiMatchedWords.join(', ')})` : ''}`
+                  : 'Describe your incident above — AI automatically selects Service Category'}
+            </Text>
+            {description.trim().length > 0 && (manualCategoryLock || !aiDetectedCat) && (
+              <TouchableOpacity onPress={() => runPrecheck(description, true)}>
+                <Text style={styles.aiResetLink}>Auto-Detect</Text>
+              </TouchableOpacity>
+            )}
+          </View>
 
           {piiWarnings.length > 0 && confidentialityMode !== 'identified' && (
             <View style={styles.piiBox}>

@@ -53,16 +53,16 @@ function maskTextLocally(text: string): string {
 }
 
 const LOCAL_SERVICE_HINTS: Array<{ category: string; words: string[] }> = [
-  { category: 'Police & Law Enforcement', words: ['police', 'fir', 'thana', 'constable', 'traffic', 'challan', 'passport'] },
-  { category: 'Land & Revenue', words: ['land', 'patta', 'mutation', 'tehsil', 'registry', 'revenue', 'plot', 'caste', 'income certificate'] },
-  { category: 'Transport & RTO', words: ['rto', 'driving license', 'licence', 'vehicle', 'permit', 'transport', 'bus'] },
-  { category: 'Ration & Welfare Schemes', words: ['ration', 'pds', 'dealer', 'rice', 'pension', 'awas', 'welfare', 'subsidy'] },
-  { category: 'Electricity', words: ['electricity', 'power', 'transformer', 'voltage', 'meter', 'outage', 'blackout', 'streetlight', 'wire'] },
-  { category: 'Water & Sanitation', words: ['water', 'pipeline', 'pipe', 'tank', 'tap', 'borewell', 'sewage', 'drain', 'drainage', 'sanitation', 'toilet', 'leak'] },
-  { category: 'Health', words: ['hospital', 'clinic', 'doctor', 'medicine', 'phc', 'ambulance', 'nurse', 'medical', 'health', 'patient'] },
-  { category: 'Education', words: ['school', 'college', 'teacher', 'classroom', 'scholarship', 'student', 'textbook'] },
-  { category: 'Municipal & Urban Services', words: ['garbage', 'waste', 'municipal', 'corporation', 'sweeping', 'birth certificate', 'death certificate'] },
-  { category: 'Public Works & Roads', words: ['road', 'highway', 'asphalt', 'bitumen', 'footpath', 'pothole', 'culvert', 'bridge', 'pwd', 'construction'] },
+  { category: 'Police & Law Enforcement', words: ['police', 'fir', 'thana', 'constable', 'traffic', 'challan', 'passport', 'patrol', 'lockup'] },
+  { category: 'Land & Revenue', words: ['land', 'patta', 'mutation', 'tehsil', 'tahsildar', 'registry', 'revenue', 'plot', 'caste', 'income certificate', 'domicile', 'ror'] },
+  { category: 'Transport & RTO', words: ['rto', 'driving license', 'licence', 'license', 'vehicle', 'permit', 'transport', 'bus', 'auto'] },
+  { category: 'Ration & Welfare Schemes', words: ['ration', 'pds', 'dealer', 'rice', 'wheat', 'kerosene', 'pension', 'awas', 'welfare', 'subsidy', 'scheme', 'grain'] },
+  { category: 'Electricity', words: ['electricity', 'electric', 'power', 'current', 'bijli', 'transformer', 'voltage', 'meter', 'outage', 'blackout', 'streetlight', 'wire'] },
+  { category: 'Water & Sanitation', words: ['water', 'pani', 'pipeline', 'pipe', 'tank', 'tap', 'borewell', 'handpump', 'sewage', 'sewer', 'drain', 'drainage', 'sanitation', 'toilet', 'leak'] },
+  { category: 'Health', words: ['hospital', 'clinic', 'doctor', 'medicine', 'tablet', 'phc', 'ambulance', 'nurse', 'medical', 'health', 'patient', 'injection'] },
+  { category: 'Education', words: ['school', 'college', 'teacher', 'classroom', 'scholarship', 'student', 'textbook', 'exam', 'hostel'] },
+  { category: 'Municipal & Urban Services', words: ['garbage', 'trash', 'waste', 'municipal', 'corporation', 'sweeping', 'mosquito', 'birth certificate', 'death certificate', 'property tax'] },
+  { category: 'Public Works & Roads', words: ['road', 'highway', 'asphalt', 'bitumen', 'footpath', 'pothole', 'culvert', 'bridge', 'pwd', 'construction', 'street repair'] },
 ];
 
 function detectServiceCategoryLocally(text: string): { category: string; autoDetected: boolean } {
