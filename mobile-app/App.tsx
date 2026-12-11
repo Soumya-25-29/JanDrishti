@@ -18,6 +18,7 @@ import { formatINR, getApiUrl, mobileApi, setApiUrl } from './src/api';
 import type { Complaint, Project } from './src/types';
 import ProjectDetailView from './src/components/ProjectDetailView';
 import QrScannerModal from './src/components/QrScannerModal';
+import ReportModal from './src/components/ReportModal';
 
 const CATEGORIES = ['All', 'Roads', 'Schools', 'Hospitals', 'Drinking Water', 'Drainage'];
 
@@ -25,6 +26,7 @@ export default function App() {
   const [tab, setTab] = useState<'projects' | 'complaints'>('projects');
   const [projects, setProjects] = useState<Project[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  const [directReportOpen, setDirectReportOpen] = useState(false);
 
   const [category, setCategory] = useState('All');
   const [search, setSearch] = useState('');
@@ -184,6 +186,25 @@ export default function App() {
               />
             }
           >
+            {/* Standalone Submit a Complaint Card */}
+            <TouchableOpacity
+              style={styles.submitHeroCard}
+              onPress={() => setDirectReportOpen(true)}
+              activeOpacity={0.85}
+            >
+              <View style={styles.submitHeroIconBox}>
+                <Ionicons name="document-text-outline" size={22} color="#4F46E5" />
+              </View>
+              <Text style={styles.submitHeroTitle}>Submit a Complaint</Text>
+              <Text style={styles.submitHeroDesc}>
+                Report bribery, service delays, or any civic problem directly—AI auto-assigns the category. Choose Anonymous, Confidential, or Identified.
+              </Text>
+              <View style={styles.submitHeroCtaRow}>
+                <Text style={styles.submitHeroCta}>Report a Problem</Text>
+                <Ionicons name="chevron-forward" size={15} color="#4338CA" />
+              </View>
+            </TouchableOpacity>
+
             {/* Search by Project Code / Keyword + QR Scan */}
             <View style={styles.searchRow}>
               <View style={[styles.searchBox, { flex: 1 }]}>
@@ -426,7 +447,13 @@ export default function App() {
               color={tab === 'projects' ? '#4F46E5' : '#64748B'}
             />
             <Text style={[styles.navText, tab === 'projects' && styles.navTextActive]}>
-              Public Works &amp; Report
+              Public Works
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.navItem} onPress={() => setDirectReportOpen(true)}>
+            <Ionicons name="add-circle" size={24} color="#E11D48" />
+            <Text style={[styles.navText, { color: '#E11D48', fontWeight: '800' }]}>
+              Report Issue
             </Text>
           </TouchableOpacity>
           <TouchableOpacity style={styles.navItem} onPress={() => setTab('complaints')}>
@@ -484,6 +511,20 @@ export default function App() {
           onClose={() => setQrOpen(false)}
           onProjectFound={(projectId) => setSelectedProjectId(projectId)}
         />
+
+        <ReportModal
+          visible={directReportOpen}
+          projects={projects}
+          onClose={() => setDirectReportOpen(false)}
+          onSubmitted={(receipt) => {
+            loadData();
+            if (receipt) {
+              setTrackCode(receipt.complaint_code);
+              setTab('complaints');
+              handleTrackByCode(receipt.complaint_code);
+            }
+          }}
+        />
       </SafeAreaView>
     </SafeAreaProvider>
   );
@@ -491,8 +532,44 @@ export default function App() {
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: '#F8FAFC' },
-  demoStrip: { backgroundColor: '#FFFBEB', paddingVertical: 5, paddingHorizontal: 12, borderBottomWidth: 1, borderBottomColor: '#FDE68A' },
-  demoStripText: { fontSize: 10, fontWeight: '700', color: '#92400E', textAlign: 'center' },
+  submitHeroCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    padding: 16,
+    borderWidth: 1.5,
+    borderColor: '#C7D2FE',
+  },
+  submitHeroIconBox: {
+    width: 40,
+    height: 40,
+    borderRadius: 10,
+    backgroundColor: '#EEF2FF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  submitHeroTitle: {
+    marginTop: 12,
+    fontSize: 18,
+    fontWeight: '900',
+    color: '#0F172A',
+  },
+  submitHeroDesc: {
+    marginTop: 4,
+    fontSize: 12,
+    lineHeight: 18,
+    color: '#475569',
+  },
+  submitHeroCtaRow: {
+    marginTop: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  submitHeroCta: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#4338CA',
+  },
   header: {
     flexDirection: 'row',
     alignItems: 'center',

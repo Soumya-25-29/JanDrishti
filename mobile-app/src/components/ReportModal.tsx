@@ -81,14 +81,23 @@ function maskPiiLocally(text: string): string {
 
 interface Props {
   visible: boolean;
-  project: Project | null;
+  project?: Project | null;
+  projects?: Project[];
   onClose: () => void;
   onSubmitted: (receipt?: { complaint_code: string }) => void;
 }
 
-export default function ReportModal({ visible, project, onClose, onSubmitted }: Props) {
+export default function ReportModal({ visible, project = null, projects = [], onClose, onSubmitted }: Props) {
   const defaultCat = project ? PROJECT_DEFAULT_CAT[project.category] || 'Public Works & Roads' : 'Public Works & Roads';
   const [title, setTitle] = useState('');
+  const [selectedProjId, setSelectedProjId] = useState<string>(project?.id || '');
+  const [department, setDepartment] = useState(project?.officer_department || '');
+  const [locationDetail, setLocationDetail] = useState(project?.ward || '');
+  const [suggestedProj, setSuggestedProj] = useState<{
+    id: string;
+    project_code: string;
+    title: string;
+  } | null>(null);
   const [serviceCategory, setServiceCategory] = useState(defaultCat);
   const [manualCategoryLock, setManualCategoryLock] = useState(false);
   const [aiDetectedCat, setAiDetectedCat] = useState<string | null>(null);
@@ -111,18 +120,17 @@ export default function ReportModal({ visible, project, onClose, onSubmitted }: 
 
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  if (!project) return null;
-
   const runPrecheck = async (textVal?: string) => {
     const val = (textVal ?? description).trim();
     if (!val) return;
     try {
       const res = await mobileApi.precheckComplaint({
         description: val,
-        department: project.officer_department,
-        location: project.ward,
+        department: department.trim() || project?.officer_department || '',
+        location: locationDetail.trim() || project?.ward || '',
       });
       setPiiWarnings(res.piiDetected);
+      setSuggestedProj(res.suggestedProject);
       if (
         !manualCategoryLock &&
         res.suggestedServiceCategory?.auto_detected &&
@@ -207,12 +215,13 @@ export default function ReportModal({ visible, project, onClose, onSubmitted }: 
 
     setSubmitting(true);
     try {
+      const activeProjectId = project?.id || selectedProjId || undefined;
       const res = await mobileApi.submitComplaint({
-        project_id: project.id,
+        project_id: activeProjectId,
         title: title.trim() || `${serviceCategory} Grievance`,
         service_category: serviceCategory,
-        department_involved: project.officer_department,
-        location_detail: project.ward,
+        department_involved: department.trim() || project?.officer_department || serviceCategory,
+        location_detail: locationDetail.trim() || project?.ward || undefined,
         named_official: namedOfficial.trim() || undefined,
         amount_demanded: amountDemanded.trim() || undefined,
         citizen_name: confidentialityMode === 'anonymous' ? undefined : citizenName.trim() || undefined,
@@ -232,6 +241,10 @@ export default function ReportModal({ visible, project, onClose, onSubmitted }: 
       );
       setTitle('');
       setDescription('');
+      setDepartment(project?.officer_department || '');
+      setLocationDetail(project?.ward || '');
+      setSelectedProjId(project?.id || '');
+      setSuggestedProj(null);
       setPhotoUri(null);
       setCoords(null);
       setPiiWarnings([]);
@@ -251,9 +264,11 @@ export default function ReportModal({ visible, project, onClose, onSubmitted }: 
       <View style={styles.container}>
         <View style={styles.header}>
           <View style={{ flex: 1 }}>
-            <Text style={styles.eyebrow}>{project.project_code}</Text>
+            <Text style={styles.eyebrow}>
+              {project ? project.project_code : 'JanDrishti Citizen Report'}
+            </Text>
             <Text style={styles.headerTitle} numberOfLines={1}>
-              Submit Grievance
+              Submit a Complaint
             </Text>
           </View>
           <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
@@ -262,7 +277,9 @@ export default function ReportModal({ visible, project, onClose, onSubmitted }: 
         </View>
 
         <ScrollView contentContainerStyle={styles.body}>
-          <Text style={styles.projectBanner}>{project.title}</Text>
+          {project ? (
+            <Text style={styles.projectBanner}>{project.title}</Text>
+          ) : null}
 
           <Text style={styles.label}>Incident Description *</Text>
           <TextInput
@@ -328,6 +345,37 @@ export default function ReportModal({ visible, project, onClose, onSubmitted }: 
               </TouchableOpacity>
             ))}
           </View>
+
+          {!project && (
+            <>
+              <Text style={styles.label}>Department / Location (Optional)</Text>
+              <View style={styles.rowGap}>
+                <TextInput
+                  style={[styles.input, { flex: 1 }]}
+                  placeholder="Department / Office"
+                  value={department}
+                  onChangeText={setDepartment}
+                />
+                <TextInput
+                  style={[styles.input, { flex: 1 }]}
+                  placeholder="Ward / District"
+                  value={locationDetail}
+                  onChangeText={setLocationDetail}
+                />
+              </View>
+              {suggestedProj && !selectedProjId && (
+                <TouchableOpacity
+                  style={styles.aiPillRow}
+                  onPress={() => setSelectedProjId(suggestedProj.id)}
+                >
+                  <Ionicons name="link" size={14} color="#4338CA" />
+                  <Text style={styles.aiPillText}>
+                    Suggested Work: {suggestedProj.project_code} — Tap to link
+                  </Text>
+                </TouchableOpacity>
+              )}
+            </>
+          )}
 
           <Text style={styles.label}>Evidence Image (Optional)</Text>
           <View style={styles.rowGap}>
@@ -455,6 +503,39 @@ export default function ReportModal({ visible, project, onClose, onSubmitted }: 
                   onChangeText={setAmountDemanded}
                 />
               </View>
+              {!project && projects.length > 0 && (
+                <>
+                  <Text style={styles.label}>Link Public Project (Optional)</Text>
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 2 }}>
+                    <View style={styles.chipsWrap}>
+                      <TouchableOpacity
+                        onPress={() => setSelectedProjId('')}
+                        style={[styles.chip, !selectedProjId && styles.privacyChipActive]}
+                      >
+                        <Text style={[styles.chipText, !selectedProjId && styles.chipTextActive]}>
+                          Auto-Match
+                        </Text>
+                      </TouchableOpacity>
+                      {projects.map((p) => (
+                        <TouchableOpacity
+                          key={p.id}
+                          onPress={() => setSelectedProjId(p.id)}
+                          style={[styles.chip, selectedProjId === p.id && styles.privacyChipActive]}
+                        >
+                          <Text
+                            style={[
+                              styles.chipText,
+                              selectedProjId === p.id && styles.chipTextActive,
+                            ]}
+                          >
+                            {p.project_code}
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                  </ScrollView>
+                </>
+              )}
             </View>
           )}
 

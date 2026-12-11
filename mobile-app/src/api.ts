@@ -91,7 +91,7 @@ export const mobileApi = {
     ),
 
   submitComplaint: async (payload: {
-    project_id: string;
+    project_id?: string;
     title?: string;
     service_category: string;
     department_involved?: string;
@@ -109,7 +109,7 @@ export const mobileApi = {
     photoUri?: string | null;
   }) => {
     const formData = new FormData();
-    formData.append('project_id', payload.project_id);
+    if (payload.project_id) formData.append('project_id', payload.project_id);
     if (payload.title) formData.append('title', payload.title);
     formData.append('service_category', payload.service_category);
     formData.append('description', payload.description);
