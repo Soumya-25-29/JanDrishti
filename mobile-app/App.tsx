@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  Image,
   Modal,
   RefreshControl,
   ScrollView,
@@ -25,7 +24,6 @@ const CATEGORIES = ['All', 'Roads', 'Schools', 'Hospitals', 'Drinking Water', 'D
 export default function App() {
   const [tab, setTab] = useState<'projects' | 'complaints'>('projects');
   const [projects, setProjects] = useState<Project[]>([]);
-  const [complaints, setComplaints] = useState<Complaint[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
 
   const [category, setCategory] = useState('All');
@@ -36,27 +34,18 @@ export default function App() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Quick API settings modal for hackathon Wi-Fi / Render testing
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [apiInput, setApiInput] = useState(getApiUrl());
   const [qrOpen, setQrOpen] = useState(false);
   const [lookingUpCode, setLookingUpCode] = useState(false);
-  const [complaintSearch, setComplaintSearch] = useState('');
 
-  const handleTrackComplaintById = async () => {
-    const q = complaintSearch.trim();
-    if (!q) return;
-    try {
-      const res = await mobileApi.trackComplaint(q);
-      const c = res.complaint;
-      Alert.alert(
-        `${c.complaint_code} • ${c.status}`,
-        `AI Triage: ${c.aiClassification?.aiCategory || c.issue_type}\nNext Step: ${c.nextStep || 'In queue'}\nSLA: ${c.escalationLevel || 'Within SLA'}${c.resolution_note ? `\nGovt Action: ${c.resolution_note}` : ''}`
-      );
-    } catch {
-      Alert.alert('Not Found', `No complaint found matching "${q}".`);
-    }
-  };
+  // Private ID + Secret Tracking Key state
+  const [trackCode, setTrackCode] = useState('');
+  const [trackKey, setTrackKey] = useState('');
+  const [tracking, setTracking] = useState(false);
+  const [trackedComplaint, setTrackedComplaint] = useState<Complaint | null>(null);
+  const [replyText, setReplyText] = useState('');
+  const [replying, setReplying] = useState(false);
 
   const handleOpenByCode = async (rawCode?: string) => {
     const code = (rawCode ?? search).trim();
@@ -68,7 +57,7 @@ export default function App() {
     } catch {
       Alert.alert(
         'Project not found',
-        `No project matched code "${code}". Check the code (e.g., JD-2026-001) or filter the list below.`
+        `No project matched code "${code}". Check the code (e.g., JD-2026-001) or filter below.`
       );
     } finally {
       setLookingUpCode(false);
@@ -78,12 +67,8 @@ export default function App() {
   const loadData = useCallback(async () => {
     setError(null);
     try {
-      const [pRes, cRes] = await Promise.all([
-        mobileApi.getProjects({ category, search, flaggedOnly }),
-        mobileApi.getComplaints(),
-      ]);
+      const pRes = await mobileApi.getProjects({ category, search, flaggedOnly });
       setProjects(pRes.projects);
-      setComplaints(cRes.complaints);
     } catch (err) {
       setError(
         err instanceof Error
@@ -100,12 +85,37 @@ export default function App() {
     loadData();
   }, [loadData]);
 
-  const handleUpvote = async (id: string) => {
+  const handleTrackByKey = async () => {
+    if (!trackCode.trim() || !trackKey.trim()) {
+      Alert.alert('Missing Fields', 'Enter both Complaint ID and your 12-character Secret Key.');
+      return;
+    }
+    setTracking(true);
     try {
-      await mobileApi.upvoteComplaint(id);
-      loadData();
-    } catch {
-      Alert.alert('Error', 'Could not upvote right now.');
+      const res = await mobileApi.trackComplaintWithKey(trackCode.trim(), trackKey.trim());
+      setTrackedComplaint(res.complaint);
+    } catch (err) {
+      setTrackedComplaint(null);
+      Alert.alert(
+        'Tracking Failed',
+        err instanceof Error ? err.message : 'Invalid Complaint ID or Tracking Key.'
+      );
+    } finally {
+      setTracking(false);
+    }
+  };
+
+  const handleSendReply = async () => {
+    if (!trackedComplaint || replyText.trim().length < 3) return;
+    setReplying(true);
+    try {
+      await mobileApi.sendFollowUp(trackedComplaint.id, replyText.trim(), trackKey.trim());
+      setReplyText('');
+      await handleTrackByKey();
+    } catch (err) {
+      Alert.alert('Reply failed', err instanceof Error ? err.message : 'Unable to send reply');
+    } finally {
+      setReplying(false);
     }
   };
 
@@ -116,7 +126,15 @@ export default function App() {
         <ProjectDetailView
           projectId={selectedProjectId}
           onBack={() => setSelectedProjectId(null)}
-          onGlobalRefresh={loadData}
+          onGlobalRefresh={(receipt) => {
+            loadData();
+            if (receipt) {
+              setTrackCode(receipt.complaint_code);
+              setTrackKey(receipt.tracking_key);
+              setSelectedProjectId(null);
+              setTab('complaints');
+            }
+          }}
         />
       </SafeAreaProvider>
     );
@@ -127,6 +145,12 @@ export default function App() {
       <SafeAreaView style={styles.safe} edges={['top']}>
         <StatusBar style="dark" />
 
+        <View style={styles.demoStrip}>
+          <Text style={styles.demoStripText}>
+            Demo prototype: fictional data only — do not enter real personal details.
+          </Text>
+        </View>
+
         {/* Header */}
         <View style={styles.header}>
           <View style={styles.brandRow}>
@@ -135,7 +159,7 @@ export default function App() {
             </View>
             <View>
               <Text style={styles.brandTitle}>JanDrishti</Text>
-              <Text style={styles.brandSub}>Citizen Public Works Monitor</Text>
+              <Text style={styles.brandSub}>Citizen Grievance &amp; Accountability App</Text>
             </View>
           </View>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
@@ -174,9 +198,7 @@ export default function App() {
                   autoCapitalize="characters"
                   returnKeyType="search"
                   onSubmitEditing={() => {
-                    if (/^jd-/i.test(search.trim())) {
-                      handleOpenByCode();
-                    }
+                    if (/^jd-/i.test(search.trim())) handleOpenByCode();
                   }}
                 />
                 {search.length > 0 && (
@@ -204,7 +226,7 @@ export default function App() {
                 <Text style={styles.codeLookupText}>
                   {lookingUpCode
                     ? `Looking up "${search.trim()}"...`
-                    : `Open directly by Project Code "${search.trim().toUpperCase()}"`}
+                    : `Open directly by Code "${search.trim().toUpperCase()}"`}
                 </Text>
               </TouchableOpacity>
             )}
@@ -227,7 +249,7 @@ export default function App() {
                 style={[styles.catChip, flaggedOnly && styles.flagChipActive]}
               >
                 <Text style={[styles.catText, flaggedOnly && styles.catTextActive]}>
-                  Red-Flagged Only
+                  Review Signals Only
                 </Text>
               </TouchableOpacity>
             </ScrollView>
@@ -236,7 +258,7 @@ export default function App() {
               <View style={styles.errorBox}>
                 <Text style={styles.errorText}>{error}</Text>
                 <TouchableOpacity onPress={() => setSettingsOpen(true)}>
-                  <Text style={styles.errorLink}>Tap ⚙️ to set your laptop IP or Render API URL</Text>
+                  <Text style={styles.errorLink}>Tap ⚙️ to verify API URL</Text>
                 </TouchableOpacity>
               </View>
             )}
@@ -266,14 +288,14 @@ export default function App() {
                           p.isFlagged ? { color: '#BE123C' } : { color: '#1D4ED8' },
                         ]}
                       >
-                        {p.isFlagged ? 'Red Flagged' : p.status}
+                        {p.isFlagged ? 'Review Signal' : p.status}
                       </Text>
                     </View>
                   </View>
 
                   <Text style={styles.cardTitle}>{p.title}</Text>
                   <Text style={styles.cardMeta}>
-                    {p.ward} • Contractor: {p.contractor_name}
+                    {p.ward} • {p.officer_department}
                   </Text>
 
                   <View style={styles.budgetRow}>
@@ -297,113 +319,111 @@ export default function App() {
                   </View>
 
                   {p.redFlags[0] && (
-                    <Text style={styles.flagHint}>⚠ {p.redFlags[0].message}</Text>
+                    <Text style={styles.flagHint}>Signal for review: {p.redFlags[0].message}</Text>
                   )}
 
                   <View style={styles.cardFooter}>
                     <Text style={styles.footerInfo}>
-                      {p.openComplaintsCount} open citizen report(s)
+                      {p.openComplaintsCount} open grievance(s) (anonymized)
                     </Text>
-                    <Text style={styles.viewMore}>Inspect & Report →</Text>
+                    <Text style={styles.viewMore}>Inspect &amp; Report →</Text>
                   </View>
                 </TouchableOpacity>
               ))
             )}
           </ScrollView>
         ) : (
-          <ScrollView
-            contentContainerStyle={styles.scroll}
-            refreshControl={
-              <RefreshControl
-                refreshing={refreshing}
-                onRefresh={() => {
-                  setRefreshing(true);
-                  loadData();
-                }}
+          <ScrollView contentContainerStyle={styles.scroll}>
+            <Text style={styles.feedHeading}>Private Grievance Tracker (ID + Secret Key)</Text>
+            <Text style={styles.trackSub}>
+              For citizen privacy, individual cases are accessible only with your Complaint ID and 12-character Secret Key.
+            </Text>
+
+            <View style={styles.card}>
+              <Text style={styles.inputLabel}>Complaint ID</Text>
+              <TextInput
+                style={styles.trackInput}
+                placeholder="JD-2026-XXXXXX"
+                value={trackCode}
+                onChangeText={setTrackCode}
+                autoCapitalize="characters"
               />
-            }
-          >
-            <Text style={styles.feedHeading}>Live Public Grievance Tracker</Text>
-            <View style={styles.searchRow}>
-              <View style={[styles.searchBox, { flex: 1 }]}>
-                <Ionicons name="search" size={16} color="#94A3B8" />
-                <TextInput
-                  style={styles.searchInput}
-                  placeholder="Track by Complaint ID (e.g. CMP-1001)..."
-                  value={complaintSearch}
-                  onChangeText={setComplaintSearch}
-                  autoCapitalize="characters"
-                  returnKeyType="search"
-                  onSubmitEditing={handleTrackComplaintById}
-                />
-              </View>
+              <Text style={styles.inputLabel}>Secret Tracking Key</Text>
+              <TextInput
+                style={styles.trackInput}
+                placeholder="XXXX-XXXX-XXXX"
+                value={trackKey}
+                onChangeText={setTrackKey}
+                autoCapitalize="characters"
+              />
               <TouchableOpacity
-                style={styles.trackBtn}
-                onPress={handleTrackComplaintById}
+                style={[styles.trackBtnFull, tracking && { opacity: 0.6 }]}
+                onPress={handleTrackByKey}
+                disabled={tracking}
               >
-                <Text style={styles.trackBtnText}>Track</Text>
+                <Text style={styles.trackBtnText}>
+                  {tracking ? 'Verifying Key...' : 'Verify Key & Track Status'}
+                </Text>
               </TouchableOpacity>
             </View>
-            {complaints
-              .filter((c) => {
-                const q = complaintSearch.trim().toLowerCase();
-                if (!q) return true;
-                return (
-                  c.complaint_code.toLowerCase().includes(q) ||
-                  (c.project_code || '').toLowerCase().includes(q) ||
-                  c.description.toLowerCase().includes(q)
-                );
-              })
-              .map((c) => (
-              <View key={c.id} style={styles.card}>
-                <View style={styles.cardTop}>
-                  <Text style={[styles.cardCode, { color: '#E11D48' }]}>
-                    {c.complaint_code} • {c.issue_type}
-                  </Text>
-                  <Text style={styles.complaintStatus}>{c.status}</Text>
-                </View>
-                <View style={styles.tagRow}>
-                  {c.aiClassification && (
-                    <Text style={styles.aiPill}>AI: {c.aiClassification.aiCategory}</Text>
-                  )}
-                  {c.isOverdue && (
-                    <Text style={styles.overduePill}>{c.escalationLevel}</Text>
-                  )}
-                </View>
-                <Text style={styles.cardTitle}>
-                  {c.project_code} — {c.project_title}
+
+            {trackedComplaint && (
+              <View style={styles.card}>
+                <Text style={styles.dueProcessBanner}>
+                  Your complaint will be reviewed. A complaint is not a finding of wrongdoing.
                 </Text>
-                <Text style={styles.complaintBody}>{c.description}</Text>
-
-                {c.photo_url && (
-                  <Image source={{ uri: c.photo_url }} style={styles.complaintImg} />
+                <View style={styles.cardTop}>
+                  <Text style={[styles.cardCode, { color: '#4F46E5' }]}>
+                    {trackedComplaint.complaint_code}
+                  </Text>
+                  <Text style={styles.complaintStatus}>{trackedComplaint.status}</Text>
+                </View>
+                <Text style={styles.cardTitle}>{trackedComplaint.title}</Text>
+                <Text style={styles.cardMeta}>
+                  Confirmed Category: {trackedComplaint.final_category || 'Pending staff review'}
+                </Text>
+                {trackedComplaint.isOverdue && (
+                  <Text style={styles.overduePill}>{trackedComplaint.escalationLevel}</Text>
                 )}
+                <Text style={styles.nextStepBox}>Next Step: {trackedComplaint.nextStep}</Text>
 
-                {c.nextStep && (
-                  <Text style={styles.nextStepBox}>Next Step: {c.nextStep}</Text>
+                {trackedComplaint.office_response && (
+                  <Text style={styles.officeBox}>
+                    Office Reply: {trackedComplaint.office_response}
+                  </Text>
                 )}
-
-                {c.resolution_note && (
+                {trackedComplaint.outcome && (
                   <Text style={styles.resolutionBox}>
-                    Govt Action: {c.resolution_note}
+                    Outcome: {trackedComplaint.outcome} — {trackedComplaint.outcome_reason}
                   </Text>
                 )}
 
-                <View style={styles.cardFooter}>
-                  <Text style={styles.footerInfo}>
-                    By {c.citizen_name}
-                    {c.assigned_inspector ? ` • Inspector: ${c.assigned_inspector}` : ''}
-                  </Text>
-                  <TouchableOpacity
-                    style={styles.upvoteBtn}
-                    onPress={() => handleUpvote(c.id)}
-                  >
-                    <Ionicons name="thumbs-up" size={13} color="#B45309" />
-                    <Text style={styles.upvoteText}>({c.upvotes})</Text>
-                  </TouchableOpacity>
+                <View style={styles.replyWrap}>
+                  <Text style={styles.inputLabel}>Two-Way Reply (Identity Protected)</Text>
+                  {(trackedComplaint.follow_ups || []).map((m) => (
+                    <Text key={m.id} style={styles.followItem}>
+                      <Text style={{ fontWeight: '800' }}>{m.senderName}: </Text>
+                      {m.message}
+                    </Text>
+                  ))}
+                  <View style={styles.searchRow}>
+                    <TextInput
+                      style={[styles.trackInput, { flex: 1, marginTop: 0 }]}
+                      placeholder="Reply to officer question..."
+                      value={replyText}
+                      onChangeText={setReplyText}
+                    />
+                    <TouchableOpacity
+                      style={styles.replyBtn}
+                      onPress={handleSendReply}
+                      disabled={replying}
+                    >
+                      <Text style={styles.trackBtnText}>Send</Text>
+                    </TouchableOpacity>
+                  </View>
                 </View>
               </View>
-            ))}
+            )}
           </ScrollView>
         )}
 
@@ -416,19 +436,19 @@ export default function App() {
               color={tab === 'projects' ? '#4F46E5' : '#64748B'}
             />
             <Text style={[styles.navText, tab === 'projects' && styles.navTextActive]}>
-              Public Works
+              Public Works &amp; Report
             </Text>
           </TouchableOpacity>
           <TouchableOpacity style={styles.navItem} onPress={() => setTab('complaints')}>
             <Ionicons
-              name={tab === 'complaints' ? 'megaphone' : 'megaphone-outline'}
+              name={tab === 'complaints' ? 'key' : 'key-outline'}
               size={22}
-              color={tab === 'complaints' ? '#E11D48' : '#64748B'}
+              color={tab === 'complaints' ? '#047857' : '#64748B'}
             />
             <Text
-              style={[styles.navText, tab === 'complaints' && { color: '#E11D48', fontWeight: '800' }]}
+              style={[styles.navText, tab === 'complaints' && { color: '#047857', fontWeight: '800' }]}
             >
-              Citizen Reports ({complaints.length})
+              Track with Key
             </Text>
           </TouchableOpacity>
         </View>
@@ -439,8 +459,7 @@ export default function App() {
             <View style={styles.modalBox}>
               <Text style={styles.modalTitle}>Backend API Connection</Text>
               <Text style={styles.modalSub}>
-                If running on your phone via Expo Go, enter your laptop&apos;s Wi-Fi IP (e.g.
-                http://192.168.1.5:4000) or your deployed Render URL.
+                Defaults to your Render cloud backend. Only change for local LAN testing.
               </Text>
               <TextInput
                 style={styles.modalInput}
@@ -448,7 +467,7 @@ export default function App() {
                 autoCorrect={false}
                 value={apiInput}
                 onChangeText={setApiInput}
-                placeholder="http://192.168.1.5:4000"
+                placeholder="https://jandrishti-api-3dph.onrender.com"
               />
               <View style={styles.modalActions}>
                 <TouchableOpacity onPress={() => setSettingsOpen(false)} style={styles.modalCancel}>
@@ -463,12 +482,13 @@ export default function App() {
                   }}
                   style={styles.modalSave}
                 >
-                  <Text style={{ color: '#FFFFFF', fontWeight: '700' }}>Save & Connect</Text>
+                  <Text style={{ color: '#FFFFFF', fontWeight: '700' }}>Save &amp; Connect</Text>
                 </TouchableOpacity>
               </View>
             </View>
           </View>
         </Modal>
+
         <QrScannerModal
           visible={qrOpen}
           onClose={() => setQrOpen(false)}
@@ -481,6 +501,8 @@ export default function App() {
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: '#F8FAFC' },
+  demoStrip: { backgroundColor: '#FFFBEB', paddingVertical: 5, paddingHorizontal: 12, borderBottomWidth: 1, borderBottomColor: '#FDE68A' },
+  demoStripText: { fontSize: 10, fontWeight: '700', color: '#92400E', textAlign: 'center' },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -609,32 +631,54 @@ const styles = StyleSheet.create({
   },
   footerInfo: { fontSize: 11, color: '#64748B', fontWeight: '600', flex: 1 },
   viewMore: { fontSize: 12, fontWeight: '800', color: '#4F46E5' },
-  feedHeading: { fontSize: 16, fontWeight: '800', color: '#0F172A', marginBottom: 2 },
-  trackBtn: {
-    backgroundColor: '#4F46E5',
-    paddingHorizontal: 14,
-    paddingVertical: 11,
-    borderRadius: 12,
-    justifyContent: 'center',
+  feedHeading: { fontSize: 16, fontWeight: '800', color: '#0F172A' },
+  trackSub: { fontSize: 12, color: '#64748B', lineHeight: 17 },
+  inputLabel: { fontSize: 11, fontWeight: '700', color: '#475569', marginTop: 8 },
+  trackInput: {
+    marginTop: 4,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 13,
+    backgroundColor: '#F8FAFC',
   },
-  trackBtnText: { color: '#FFFFFF', fontSize: 12, fontWeight: '800' },
-  tagRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6 },
-  aiPill: {
-    fontSize: 10,
+  trackBtnFull: {
+    marginTop: 14,
+    backgroundColor: '#4F46E5',
+    paddingVertical: 12,
+    borderRadius: 10,
+    alignItems: 'center',
+  },
+  trackBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: '800' },
+  dueProcessBanner: {
+    backgroundColor: '#F1F5F9',
+    color: '#334155',
+    fontSize: 11,
     fontWeight: '700',
-    backgroundColor: '#EEF2FF',
-    color: '#3730A3',
-    paddingHorizontal: 8,
-    paddingVertical: 2,
+    padding: 8,
     borderRadius: 8,
+    marginBottom: 8,
+  },
+  complaintStatus: {
+    fontSize: 11,
+    fontWeight: '700',
+    backgroundColor: '#F1F5F9',
+    color: '#334155',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 10,
   },
   overduePill: {
+    alignSelf: 'flex-start',
+    marginTop: 6,
     fontSize: 10,
     fontWeight: '800',
     backgroundColor: '#FFF1F2',
     color: '#BE123C',
     paddingHorizontal: 8,
-    paddingVertical: 2,
+    paddingVertical: 3,
     borderRadius: 8,
   },
   nextStepBox: {
@@ -646,17 +690,15 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '600',
   },
-  complaintStatus: {
+  officeBox: {
+    marginTop: 8,
+    backgroundColor: '#FAF5FF',
+    color: '#581C87',
+    padding: 8,
+    borderRadius: 8,
     fontSize: 11,
-    fontWeight: '700',
-    backgroundColor: '#F1F5F9',
-    color: '#334155',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 10,
+    fontWeight: '600',
   },
-  complaintBody: { fontSize: 13, color: '#334155', marginTop: 6, lineHeight: 19 },
-  complaintImg: { width: '100%', height: 150, borderRadius: 10, marginTop: 10 },
   resolutionBox: {
     marginTop: 8,
     backgroundColor: '#ECFDF5',
@@ -666,16 +708,9 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
   },
-  upvoteBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: '#FEF3C7',
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 14,
-  },
-  upvoteText: { fontSize: 11, fontWeight: '800', color: '#B45309' },
+  replyWrap: { marginTop: 12, paddingTop: 10, borderTopWidth: 1, borderTopColor: '#F1F5F9', gap: 6 },
+  followItem: { fontSize: 12, color: '#334155', backgroundColor: '#F8FAFC', padding: 8, borderRadius: 8 },
+  replyBtn: { backgroundColor: '#4F46E5', paddingHorizontal: 14, paddingVertical: 11, borderRadius: 10 },
   bottomNav: {
     flexDirection: 'row',
     backgroundColor: '#FFFFFF',

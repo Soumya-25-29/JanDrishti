@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
-  Image,
   ScrollView,
   StyleSheet,
   Text,
@@ -10,20 +9,20 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { formatINR, mobileApi } from '../api';
-import type { Complaint, Expense, Milestone, Project } from '../types';
+import type { Expense, Milestone, Project } from '../types';
 import ReportModal from './ReportModal';
 
 interface Props {
   projectId: string;
   onBack: () => void;
-  onGlobalRefresh: () => void;
+  onGlobalRefresh: (receipt?: { complaint_code: string; tracking_key: string }) => void;
 }
 
 export default function ProjectDetailView({ projectId, onBack, onGlobalRefresh }: Props) {
   const [project, setProject] = useState<Project | null>(null);
   const [milestones, setMilestones] = useState<Milestone[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
-  const [complaints, setComplaints] = useState<Complaint[]>([]);
+  const [linkedCount, setLinkedCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [reportOpen, setReportOpen] = useState(false);
 
@@ -34,7 +33,7 @@ export default function ProjectDetailView({ projectId, onBack, onGlobalRefresh }
       setProject(data.project);
       setMilestones(data.milestones);
       setExpenses(data.expenses);
-      setComplaints(data.complaints);
+      setLinkedCount(data.linkedComplaintsCount ?? data.complaints.length);
     } finally {
       setLoading(false);
     }
@@ -43,11 +42,6 @@ export default function ProjectDetailView({ projectId, onBack, onGlobalRefresh }
   useEffect(() => {
     load();
   }, [load]);
-
-  const handleUpvote = async (complaintId: string) => {
-    await mobileApi.upvoteComplaint(complaintId);
-    load();
-  };
 
   if (loading || !project) {
     return (
@@ -164,55 +158,17 @@ export default function ProjectDetailView({ projectId, onBack, onGlobalRefresh }
         )}
 
         <View style={styles.card}>
-          <Text style={styles.sectionTitle}>Citizen Complaints ({complaints.length})</Text>
-          {complaints.length === 0 ? (
-            <Text style={styles.muted}>No complaints filed yet. Notice an issue? Report below.</Text>
-          ) : (
-            complaints.map((c) => (
-              <View key={c.id} style={styles.complaintItem}>
-                <View style={styles.complaintHead}>
-                  <Text style={styles.complaintCode}>
-                    {c.complaint_code} • {c.issue_type}
-                  </Text>
-                  <Text style={styles.statusPill}>{c.status}</Text>
-                </View>
-                {c.aiClassification && (
-                  <Text style={styles.aiTag}>
-                    AI Triage: {c.aiClassification.aiCategory} • {c.escalationLevel || 'Within SLA'}
-                  </Text>
-                )}
-                <Text style={styles.complaintDesc}>{c.description}</Text>
-                {c.photo_url && (
-                  <Image source={{ uri: c.photo_url }} style={styles.evidenceImg} />
-                )}
-                {c.nextStep && (
-                  <Text style={styles.nextStepNote}>Next Step: {c.nextStep}</Text>
-                )}
-                {c.resolution_note && (
-                  <Text style={styles.resolutionNote}>
-                    Govt Response: {c.resolution_note}
-                  </Text>
-                )}
-                <View style={styles.complaintFoot}>
-                  <Text style={styles.rowSub}>By {c.citizen_name}</Text>
-                  <TouchableOpacity
-                    style={styles.upvoteBtn}
-                    onPress={() => handleUpvote(c.id)}
-                  >
-                    <Ionicons name="thumbs-up" size={13} color="#B45309" />
-                    <Text style={styles.upvoteText}>Confirm ({c.upvotes})</Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
-            ))
-          )}
+          <Text style={styles.sectionTitle}>Privacy-Protected Grievance Summary</Text>
+          <Text style={styles.muted}>
+            Total linked grievances submitted on this work: {linkedCount}. Individual complaint details are kept private and require an ID + Secret Tracking Key or staff login.
+          </Text>
         </View>
       </ScrollView>
 
       <View style={styles.bottomCta}>
         <TouchableOpacity style={styles.reportCtaBtn} onPress={() => setReportOpen(true)}>
           <Ionicons name="megaphone" size={18} color="#FFFFFF" />
-          <Text style={styles.reportCtaText}>Report Fraud / Poor Work</Text>
+          <Text style={styles.reportCtaText}>Submit Grievance / Irregularity Report</Text>
         </TouchableOpacity>
       </View>
 
@@ -220,9 +176,9 @@ export default function ProjectDetailView({ projectId, onBack, onGlobalRefresh }
         visible={reportOpen}
         project={project}
         onClose={() => setReportOpen(false)}
-        onSubmitted={() => {
+        onSubmitted={(receipt) => {
           load();
-          onGlobalRefresh();
+          onGlobalRefresh(receipt);
         }}
       />
     </View>

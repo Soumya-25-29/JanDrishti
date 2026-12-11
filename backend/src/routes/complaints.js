@@ -7,52 +7,98 @@ const {
   readDemoDb,
   writeDemoDb,
   uploadEvidencePhoto,
+  computeEvidenceSha256,
   recordAuditLog,
+  getPlatformSettings,
 } = require('../db');
 const { calculateDistanceMeters } = require('../redFlags');
 const {
+  PS02_CATEGORIES,
   classifyComplaintText,
-  findRelatedComplaints,
   evaluateComplaintSlaAndNextStep,
+  suggestRelatedProject,
+  doesStaffHaveConflict,
 } = require('../nlp');
-const { enrichComplaintsList } = require('../complaintHelpers');
+const {
+  mapServiceCategoryToDb,
+  mapPs02StatusToDb,
+  enrichComplaintsList,
+} = require('../complaintHelpers');
+const {
+  verifyFileMagicBytes,
+  generateComplaintCode,
+  generateTrackingKey,
+  hashTrackingKey,
+  verifyTrackingKey,
+  detectPiiPatterns,
+  sanitizeText,
+  createRateLimiter,
+} = require('../security');
+const { attachUserIfPresent, requireStaffRole } = require('../auth');
 
 const router = express.Router();
 
-const ALLOWED_MIME_TYPES = new Set([
-  'image/jpeg',
-  'image/jpg',
-  'image/png',
-  'image/webp',
-  'application/pdf',
+const NEUTRAL_OUTCOMES = new Set([
+  'Substantiated',
+  'Partially substantiated',
+  'Not substantiated',
+  'Insufficient evidence',
+  'Referred to competent authority',
 ]);
 
-function createUploadMiddleware(fieldName) {
+const STAFF_ACTION_ROLES = ['officer', 'supervisor', 'admin'];
+const STAFF_READ_ROLES = ['officer', 'supervisor', 'admin', 'auditor'];
+
+const submitRateLimiter = createRateLimiter({
+  windowMs: 60000,
+  maxAttempts: 10,
+  message: 'Submission rate limit reached. Please wait a minute.',
+});
+
+const trackRateLimiter = createRateLimiter({
+  windowMs: 60000,
+  maxAttempts: 5,
+  message: 'Too many tracking attempts from this IP. Temporarily locked for safety.',
+});
+
+function createMultiUploadMiddleware() {
+  const uploader = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 5 * 1024 * 1024, files: 5 },
+  }).fields([
+    { name: 'evidence', maxCount: 5 },
+    { name: 'photo', maxCount: 5 },
+  ]);
+
+  return (req, res, next) => {
+    uploader(req, res, (err) => {
+      if (err) {
+        if (err.code === 'LIMIT_FILE_SIZE') {
+          return res.status(400).json({ error: 'Each evidence file must be 5 MB or smaller.' });
+        }
+        if (err.code === 'LIMIT_FILE_COUNT' || err.code === 'LIMIT_UNEXPECTED_FILE') {
+          return res.status(400).json({ error: 'Maximum 5 evidence files allowed per complaint.' });
+        }
+        return res.status(400).json({ error: err.message || 'Evidence upload error' });
+      }
+      next();
+    });
+  };
+}
+
+function createSingleUploadMiddleware(fieldName) {
   const uploader = multer({
     storage: multer.memoryStorage(),
     limits: { fileSize: 5 * 1024 * 1024 },
-    fileFilter: (_req, file, cb) => {
-      if (!ALLOWED_MIME_TYPES.has((file.mimetype || '').toLowerCase())) {
-        const err = new Error(
-          'Unsupported evidence file type. Allowed formats: JPG, PNG, WEBP, or PDF (max 5 MB).'
-        );
-        err.status = 400;
-        return cb(err);
-      }
-      cb(null, true);
-    },
   }).single(fieldName);
 
   return (req, res, next) => {
     uploader(req, res, (err) => {
       if (err) {
         if (err.code === 'LIMIT_FILE_SIZE') {
-          err.status = 400;
-          err.message = 'Evidence file exceeds the 5 MB upload limit.';
-        } else if (!err.status) {
-          err.status = 400;
+          return res.status(400).json({ error: 'Evidence file exceeds the 5 MB upload limit.' });
         }
-        return next(err);
+        return res.status(400).json({ error: err.message || 'File upload failed' });
       }
       next();
     });
@@ -60,16 +106,18 @@ function createUploadMiddleware(fieldName) {
 }
 
 async function loadComplaintContext() {
+  const settings = await getPlatformSettings();
+
   if (isSupabaseConfigured) {
     const [cRes, pRes, aRes] = await Promise.all([
       supabase.from('complaints').select('*').order('created_at', { ascending: false }),
-      supabase.from('projects').select('id, project_code, title, ward, category, latitude, longitude'),
+      supabase.from('projects').select('*'),
       supabase
         .from('audit_logs')
         .select('*')
         .eq('entity_type', 'complaint')
         .order('created_at', { ascending: false })
-        .limit(100),
+        .limit(400),
     ]);
     if (cRes.error) throw new Error(cRes.error.message);
     if (pRes.error) throw new Error(pRes.error.message);
@@ -77,6 +125,7 @@ async function loadComplaintContext() {
       complaints: cRes.data || [],
       projects: pRes.data || [],
       auditLogs: aRes.data || [],
+      settings,
     };
   }
 
@@ -85,84 +134,189 @@ async function loadComplaintContext() {
     complaints: [...db.complaints].sort((a, b) => (b.created_at > a.created_at ? 1 : -1)),
     projects: db.projects,
     auditLogs: db.audit_logs || [],
+    settings,
   };
 }
 
-// POST /api/complaints/classify (AI NLP classification + live duplicate check)
-router.post('/classify', async (req, res, next) => {
+// POST /api/complaints/precheck (Citizen helper: PII safety check + project suggestion, NO AI category or other complaints exposed)
+router.post('/precheck', async (req, res, next) => {
   try {
-    const { description = '', issue_type = '', project_id = '' } = req.body || {};
-    if (!String(description).trim()) {
-      return res.status(400).json({ error: 'description is required for AI classification' });
-    }
-
-    const { complaints, projects, auditLogs } = await loadComplaintContext();
-    const enrichedExisting = enrichComplaintsList(complaints, projects, auditLogs, {
-      isPublicView: true,
-    });
-    const projectMap = Object.fromEntries(projects.map((p) => [p.id, p]));
-
-    const classification = classifyComplaintText(description, issue_type);
-    const relatedComplaints = findRelatedComplaints(
-      {
-        project_id,
-        description,
-        issue_type: classification.suggestedIssueType,
-        aiCategory: classification.aiCategory,
-      },
-      enrichedExisting,
-      projectMap
-    );
+    const { description = '', department = '', location = '' } = req.body || {};
+    const { projects } = await loadComplaintContext();
+    const piiFindings = detectPiiPatterns(description);
+    const suggestedProject = suggestRelatedProject({ text: description, department, location }, projects);
 
     res.json({
-      classification,
-      relatedComplaints,
+      piiDetected: piiFindings,
+      suggestedProject: suggestedProject
+        ? {
+            id: suggestedProject.id,
+            project_code: suggestedProject.project_code,
+            title: suggestedProject.title,
+            ward: suggestedProject.ward,
+            officer_department: suggestedProject.officer_department,
+          }
+        : null,
     });
   } catch (err) {
     next(err);
   }
 });
 
-// GET /api/complaints/track/:codeOrId (Citizen tracks status by Complaint ID)
-router.get('/track/:codeOrId', async (req, res, next) => {
+// POST /api/complaints/classify (Staff-only NLP preview/re-run endpoint)
+router.post('/classify', requireStaffRole(STAFF_READ_ROLES), async (req, res, next) => {
   try {
-    const raw = String(req.params.codeOrId || '').trim();
-    if (!raw) return res.status(400).json({ error: 'Complaint tracking code is required' });
-
-    const { complaints, projects, auditLogs } = await loadComplaintContext();
-    const enriched = enrichComplaintsList(complaints, projects, auditLogs, { isPublicView: true });
-    const lower = raw.toLowerCase();
-    const found = enriched.find(
-      (c) => c.complaint_code.toLowerCase() === lower || c.id.toLowerCase() === lower
-    );
-
-    if (!found) {
-      return res.status(404).json({ error: `No complaint found matching "${raw}"` });
+    const { description = '', issue_type = '' } = req.body || {};
+    if (!String(description).trim()) {
+      return res.status(400).json({ error: 'description is required for NLP classification' });
     }
-
-    res.json({ complaint: found });
+    const classification = classifyComplaintText(description, issue_type);
+    res.json({ classification });
   } catch (err) {
     next(err);
   }
 });
 
-// GET /api/complaints
-router.get('/', async (req, res, next) => {
+// POST /api/complaints/track (Rate-limited 5/min/IP ID + Tracking Key lookup; never leaks existence)
+router.post('/track', trackRateLimiter, async (req, res, next) => {
+  try {
+    const complaintCode = sanitizeText(req.body?.complaint_code || '', 40);
+    const trackingKey = String(req.body?.tracking_key || '').trim();
+
+    if (!complaintCode || !trackingKey) {
+      return res.status(400).json({ error: 'Both Complaint ID and Tracking Key are required.' });
+    }
+
+    const { complaints, projects, auditLogs, settings } = await loadComplaintContext();
+    const rawFound = complaints.find(
+      (c) => c.complaint_code.toLowerCase() === complaintCode.toLowerCase()
+    );
+
+    let keyHash = null;
+    let keySalt = null;
+    if (rawFound) {
+      const submitLog = auditLogs.find(
+        (l) => l.entity_id === rawFound.id && l.action === 'COMPLAINT_SUBMITTED'
+      );
+      keyHash = submitLog?.details?.tracking_key_hash;
+      keySalt = submitLog?.details?.tracking_key_salt;
+    }
+
+    if (!rawFound || !keyHash || !verifyTrackingKey(trackingKey, keyHash, keySalt)) {
+      await recordAuditLog({
+        entity_type: 'complaint',
+        entity_id: rawFound?.id || crypto.randomUUID(),
+        action: 'TRACK_LOOKUP_FAILED',
+        actor: 'Public Track Client',
+        actor_role: 'public',
+        details: { attempted_code: complaintCode },
+      });
+      return res.status(401).json({ error: 'Invalid complaint ID or tracking key.' });
+    }
+
+    const enriched = enrichComplaintsList([rawFound], projects, auditLogs, {
+      viewerMode: 'citizen_track',
+      slaClockOffsetDays: settings.slaClockOffsetDays,
+      amountThreshold: settings.amountThreshold,
+    });
+
+    res.json({ complaint: enriched[0] });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/complaints/:id/follow-up (Citizen reply via Tracking Key OR Staff follow-up)
+router.post('/:id/follow-up', attachUserIfPresent, trackRateLimiter, async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const message = sanitizeText(req.body?.message, 1500);
+    const trackingKey = String(req.body?.tracking_key || '').trim();
+
+    if (message.length < 3) {
+      return res.status(400).json({ error: 'Reply message must be at least 3 characters.' });
+    }
+
+    const { complaints, auditLogs } = await loadComplaintContext();
+    const found = complaints.find((c) => c.id === id || c.complaint_code === id);
+    if (!found) {
+      return res.status(404).json({ error: 'Complaint not found.' });
+    }
+
+    const isStaff = req.user && STAFF_ACTION_ROLES.includes(req.user.role);
+    let senderRole = 'citizen';
+    let actorName = 'Complainant';
+
+    if (isStaff) {
+      senderRole = req.user.role;
+      actorName = req.user.name;
+    } else {
+      const submitLog = auditLogs.find(
+        (l) => l.entity_id === found.id && l.action === 'COMPLAINT_SUBMITTED'
+      );
+      const keyHash = submitLog?.details?.tracking_key_hash;
+      const keySalt = submitLog?.details?.tracking_key_salt;
+      if (!verifyTrackingKey(trackingKey, keyHash, keySalt)) {
+        return res.status(401).json({ error: 'Valid tracking key or staff login required to reply.' });
+      }
+    }
+
+    const entry = await recordAuditLog({
+      entity_type: 'complaint',
+      entity_id: found.id,
+      action: 'COMPLAINT_FOLLOWUP',
+      actor: actorName,
+      actor_role: senderRole,
+      details: {
+        complaint_code: found.complaint_code,
+        sender_role: senderRole,
+        message,
+      },
+    });
+
+    res.status(201).json({
+      followUp: {
+        id: entry.id,
+        senderRole,
+        senderName: actorName,
+        message,
+        created_at: entry.created_at,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/complaints (Staff-only queue with role scoping & conflict-of-interest recusal)
+router.get('/', requireStaffRole(STAFF_READ_ROLES), async (req, res, next) => {
   try {
     const {
       status,
       project_id,
-      issue_type,
       aiCategory,
       overdueOnly,
       duplicatesOnly,
       search,
-      public: publicParam,
     } = req.query;
 
-    const { complaints, projects, auditLogs } = await loadComplaintContext();
+    const { complaints, projects, auditLogs, settings } = await loadComplaintContext();
     let enriched = enrichComplaintsList(complaints, projects, auditLogs, {
-      isPublicView: publicParam === 'true',
+      viewerMode: 'staff',
+      slaClockOffsetDays: settings.slaClockOffsetDays,
+      amountThreshold: settings.amountThreshold,
+    });
+
+    // Enforce conflict-of-interest recusal + role scope
+    enriched = enriched.filter((c) => {
+      if (doesStaffHaveConflict(c, req.user)) return false;
+      if (req.user.role === 'officer') {
+        if (c.escalatedOwnerLevel > 1 && c.assigned_inspector !== req.user.name) return false;
+        if (c.assigned_inspector && !c.assigned_inspector.toLowerCase().includes(req.user.name.toLowerCase())) {
+          return false;
+        }
+      }
+      return true;
     });
 
     if (status && status !== 'All') {
@@ -171,11 +325,10 @@ router.get('/', async (req, res, next) => {
     if (project_id) {
       enriched = enriched.filter((c) => c.project_id === project_id);
     }
-    if (issue_type && issue_type !== 'All') {
-      enriched = enriched.filter((c) => c.issue_type === issue_type);
-    }
     if (aiCategory && aiCategory !== 'All') {
-      enriched = enriched.filter((c) => c.aiClassification?.aiCategory === aiCategory);
+      enriched = enriched.filter(
+        (c) => (c.final_category || c.aiClassification?.suggested_category) === aiCategory
+      );
     }
     if (overdueOnly === 'true') {
       enriched = enriched.filter((c) => c.isOverdue);
@@ -188,8 +341,8 @@ router.get('/', async (req, res, next) => {
       enriched = enriched.filter(
         (c) =>
           c.complaint_code.toLowerCase().includes(q) ||
-          (c.project_code || '').toLowerCase().includes(q) ||
-          (c.project_title || '').toLowerCase().includes(q) ||
+          (c.title || '').toLowerCase().includes(q) ||
+          (c.department_involved || '').toLowerCase().includes(q) ||
           c.description.toLowerCase().includes(q)
       );
     }
@@ -200,71 +353,124 @@ router.get('/', async (req, res, next) => {
   }
 });
 
-// POST /api/complaints (Citizen submits complaint with optional photo/PDF, GPS & privacy mode)
-router.post('/', createUploadMiddleware('photo'), async (req, res, next) => {
+// POST /api/complaints (Guided Citizen Submission with Magic-Byte check, SHA-256, & Secret Tracking Key)
+router.post('/', submitRateLimiter, createMultiUploadMiddleware(), async (req, res, next) => {
   try {
-    const {
-      project_id,
-      citizen_name,
-      citizen_phone,
-      issue_type,
-      description,
-      latitude,
-      longitude,
-      incident_date,
-      contact_preference,
-      confidentiality_mode,
-    } = req.body;
+    // Honeypot anti-spam trap
+    if (req.body.website_url || req.body.hp_field) {
+      return res.status(400).json({ error: 'Automated spam submission rejected.' });
+    }
 
-    if (!project_id || !issue_type || !description) {
-      return res
-        .status(400)
-        .json({ error: 'project_id, issue_type, and description are required' });
+    const title = sanitizeText(req.body.title || '', 160);
+    const description = sanitizeText(req.body.description || '', 4000);
+    const serviceCategory = sanitizeText(req.body.service_category || req.body.issue_type || 'Other', 80);
+    const departmentInvolved = sanitizeText(req.body.department_involved || '', 120);
+    const incidentDate = sanitizeText(req.body.incident_date || new Date().toISOString().slice(0, 10), 20);
+    const locationDetail = sanitizeText(req.body.location_detail || '', 180);
+    const namedOfficial = sanitizeText(req.body.named_official || '', 100);
+    const amountDemanded = req.body.amount_demanded ? Number(req.body.amount_demanded) : 0;
+    const confidentialityMode = ['anonymous', 'confidential', 'identified'].includes(
+      req.body.confidentiality_mode
+    )
+      ? req.body.confidentiality_mode
+      : req.body.confidentiality_mode === 'restricted'
+        ? 'confidential'
+        : 'anonymous';
+    const contactPreference = sanitizeText(req.body.contact_preference || 'Portal Only', 40);
+
+    if (description.length < 30) {
+      return res.status(400).json({
+        error: 'Incident description must be at least 30 characters so staff can review meaningfully.',
+      });
+    }
+
+    if (incidentDate) {
+      const todayTomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(incidentDate) || incidentDate > todayTomorrow) {
+        return res.status(400).json({ error: 'Incident date must be a valid date and cannot be in the future.' });
+      }
+    }
+
+    if (Number.isNaN(amountDemanded) || amountDemanded < 0) {
+      return res.status(400).json({ error: 'Optional amount demanded must be zero or positive.' });
+    }
+
+    // Validate all uploaded evidence files via binary magic bytes
+    const rawFiles = [
+      ...(req.files?.evidence || []),
+      ...(req.files?.photo || []),
+    ];
+    if (rawFiles.length > 5) {
+      return res.status(400).json({ error: 'Maximum 5 evidence files permitted per complaint.' });
+    }
+
+    const verifiedFiles = [];
+    for (const file of rawFiles) {
+      const check = verifyFileMagicBytes(file.buffer, file.mimetype);
+      if (!check.valid) {
+        return res.status(400).json({ error: check.error });
+      }
+      verifiedFiles.push({ file, safeExt: check.safeExt });
+    }
+
+    const { projects, settings } = await loadComplaintContext();
+    let project = projects.find((p) => p.id === req.body.project_id);
+    if (!project) {
+      project =
+        suggestRelatedProject(
+          { text: `${title} ${description}`, department: departmentInvolved, location: locationDetail },
+          projects
+        ) || projects[0];
+    }
+    if (!project) {
+      return res.status(404).json({ error: 'No baseline civic service record configured.' });
     }
 
     const baseUrl = `${req.protocol}://${req.get('host')}`;
-    const photoUrl = req.file
-      ? await uploadEvidencePhoto(req.file, baseUrl)
-      : req.body.photo_url || null;
-
-    const { complaints, projects, auditLogs } = await loadComplaintContext();
-    const project = projects.find((p) => p.id === project_id);
-    if (!project) {
-      return res.status(404).json({ error: 'Referenced project not found' });
+    const evidenceItems = [];
+    for (const { file, safeExt } of verifiedFiles) {
+      const stored = await uploadEvidencePhoto(file, baseUrl, safeExt);
+      if (stored) {
+        evidenceItems.push({
+          id: crypto.randomUUID(),
+          url: stored.url,
+          sha256: stored.sha256,
+          mime: stored.mime,
+          size: stored.size,
+        });
+      }
     }
 
-    const lat = latitude !== undefined && latitude !== '' ? Number(latitude) : null;
-    const lng = longitude !== undefined && longitude !== '' ? Number(longitude) : null;
+    const lat = req.body.latitude !== undefined && req.body.latitude !== '' ? Number(req.body.latitude) : null;
+    const lng = req.body.longitude !== undefined && req.body.longitude !== '' ? Number(req.body.longitude) : null;
     const distanceMeters = calculateDistanceMeters(lat, lng, project.latitude, project.longitude);
     const now = new Date().toISOString();
 
-    const mode =
-      confidentiality_mode ||
-      (citizen_name?.trim() ? 'standard' : 'anonymous');
-
-    let storedCitizenName = citizen_name?.trim() || 'Anonymous Citizen';
-    let storedPhone = citizen_phone?.trim() || null;
-    if (mode === 'anonymous') {
-      storedCitizenName = 'Anonymous Citizen';
-      storedPhone = null;
-    } else if (mode === 'restricted' && !citizen_name?.trim()) {
-      storedCitizenName = 'Confidential Reporter';
+    // Anonymous mode stores ZERO name/contact data
+    let storedCitizenName = 'Anonymous Citizen';
+    let storedPhone = null;
+    if (confidentialityMode === 'confidential') {
+      storedCitizenName = sanitizeText(req.body.citizen_name, 80) || 'Confidential Reporter';
+      storedPhone = sanitizeText(req.body.citizen_phone, 30) || null;
+    } else if (confidentialityMode === 'identified') {
+      storedCitizenName = sanitizeText(req.body.citizen_name, 80) || 'Named Citizen';
+      storedPhone = sanitizeText(req.body.citizen_phone, 30) || null;
     }
 
-    const aiClassification = classifyComplaintText(description, issue_type);
-    const evidenceValidation = req.file
-      ? `Validated ${req.file.mimetype} (${Math.max(1, Math.round(req.file.size / 1024))} KB)`
-      : null;
+    const aiClassification = classifyComplaintText(`${title} ${description}`, serviceCategory);
+    const rawTrackingKey = generateTrackingKey();
+    const { hash: trackingKeyHash, salt: trackingKeySalt } = hashTrackingKey(rawTrackingKey);
+    const complaintCode = generateComplaintCode();
 
     const complaint = {
       id: crypto.randomUUID(),
-      complaint_code: `CMP-${Math.floor(1000 + Math.random() * 9000)}`,
-      project_id,
+      complaint_code: complaintCode,
+      project_id: project.id,
       citizen_name: storedCitizenName,
       citizen_phone: storedPhone,
-      issue_type,
-      description: String(description).trim(),
-      photo_url: photoUrl,
+      issue_type: mapServiceCategoryToDb(serviceCategory, aiClassification.suggestedIssueType),
+      description,
+      photo_url: evidenceItems[0]?.url || req.body.photo_url || null,
       latitude: lat,
       longitude: lng,
       distance_from_site_meters: distanceMeters,
@@ -278,15 +484,30 @@ router.post('/', createUploadMiddleware('photo'), async (req, res, next) => {
     };
 
     const auditDetails = {
-      complaint_code: complaint.complaint_code,
-      project_code: project.project_code,
-      issue_type,
-      distance_from_site_meters: distanceMeters,
-      incident_date: incident_date || now.slice(0, 10),
-      contact_preference: contact_preference || (storedPhone ? 'Phone Update' : 'Portal Only'),
-      confidentiality_mode: mode,
+      complaint_code: complaintCode,
+      ps02_status: 'Acknowledged',
+      title: title || `${serviceCategory} Report`,
+      service_category: serviceCategory,
+      department_involved: departmentInvolved || project.officer_department,
+      location_detail: locationDetail || project.ward,
+      named_official: namedOfficial,
+      amount_demanded: amountDemanded,
+      incident_date: incidentDate,
+      contact_preference: confidentialityMode === 'anonymous' ? 'Portal Only' : contactPreference,
+      confidentiality_mode: confidentialityMode,
+      tracking_key_hash: trackingKeyHash,
+      tracking_key_salt: trackingKeySalt,
+      evidence_items: evidenceItems,
       ai_classification: aiClassification,
-      evidence_validation: evidenceValidation,
+      recusal_applied: Boolean(namedOfficial),
+      recusal_reason: namedOfficial
+        ? `Named official "${namedOfficial}" excluded from assignment pool automatically.`
+        : null,
+      notification_outbox: {
+        channel: confidentialityMode === 'anonymous' ? 'Portal Only' : contactPreference,
+        summary: `Acknowledgement issued for ${complaintCode}`,
+        sentAt: now,
+      },
     };
 
     let savedRecord = complaint;
@@ -297,6 +518,13 @@ router.post('/', createUploadMiddleware('photo'), async (req, res, next) => {
     } else {
       const db = readDemoDb();
       db.complaints.unshift(complaint);
+      db.outbox.unshift({
+        id: crypto.randomUUID(),
+        complaint_code: complaintCode,
+        channel: auditDetails.notification_outbox.channel,
+        message: `Complaint ${complaintCode} acknowledged. Status: Acknowledged.`,
+        created_at: now,
+      });
       writeDemoDb(db);
     }
 
@@ -304,42 +532,28 @@ router.post('/', createUploadMiddleware('photo'), async (req, res, next) => {
       entity_type: 'complaint',
       entity_id: savedRecord.id,
       action: 'COMPLAINT_SUBMITTED',
-      actor: storedCitizenName,
+      actor: confidentialityMode === 'anonymous' ? 'Anonymous Reporter' : storedCitizenName,
+      actor_role: 'citizen',
       details: auditDetails,
     });
 
-    const projectMap = Object.fromEntries(projects.map((p) => [p.id, p]));
-    const relatedComplaints = findRelatedComplaints(
-      { ...savedRecord, aiCategory: aiClassification.aiCategory },
-      enrichComplaintsList(complaints, projects, auditLogs, { isPublicView: true }),
-      projectMap
+    const sla = evaluateComplaintSlaAndNextStep(
+      { ...savedRecord, ps02_status: 'Acknowledged', aiClassification },
+      { slaClockOffsetDays: settings.slaClockOffsetDays }
     );
-    const sla = evaluateComplaintSlaAndNextStep(savedRecord);
 
-    const responseComplaint = {
-      ...savedRecord,
-      project_title: project.title,
-      project_code: project.project_code,
-      project_ward: project.ward,
-      project_category: project.category,
-      aiClassification,
-      relatedComplaints,
-      incident_date: auditDetails.incident_date,
-      contact_preference: auditDetails.contact_preference,
-      confidentiality_mode: mode,
-      evidence_validation: evidenceValidation,
-      ...sla,
-    };
-
+    // Citizen acknowledgement MUST NOT reveal AI prediction or other people's complaints (PS02 Rules 2.4 & 2.5)
     res.status(201).json({
-      complaint: responseComplaint,
       acknowledgement: {
-        trackingCode: savedRecord.complaint_code,
+        complaintId: savedRecord.id,
+        complaint_code: complaintCode,
+        tracking_key: rawTrackingKey,
+        status: 'Acknowledged',
         submittedAt: savedRecord.created_at,
         nextStep: sla.nextStep,
-        confidentialityMode: mode,
-        aiClassification,
-        relatedComplaints,
+        slaTargetResolutionDays: sla.slaTargetResolutionDays,
+        confidentialityMode,
+        dueProcessNotice: 'Your complaint will be reviewed. A complaint is not a finding of wrongdoing.',
       },
     });
   } catch (err) {
@@ -347,63 +561,326 @@ router.post('/', createUploadMiddleware('photo'), async (req, res, next) => {
   }
 });
 
-// PATCH /api/complaints/:id (Govt assigns inspector / updates status / resolves)
-router.patch('/:id', createUploadMiddleware('resolution_photo'), async (req, res, next) => {
+// POST /api/complaints/:id/ai-review (Staff Confirms or Overrides AI category)
+router.post('/:id/ai-review', requireStaffRole(STAFF_ACTION_ROLES), async (req, res, next) => {
   try {
     const { id } = req.params;
-    const baseUrl = `${req.protocol}://${req.get('host')}`;
-    const resolutionPhotoUrl = req.file
-      ? await uploadEvidencePhoto(req.file, baseUrl)
-      : req.body.resolution_photo_url;
+    const finalCategory = sanitizeText(req.body?.final_category, 80);
+    const overridden = Boolean(req.body?.overridden);
+    const overrideReason = sanitizeText(req.body?.override_reason || '', 300);
 
-    const updates = { updated_at: new Date().toISOString() };
-    if (req.body.status !== undefined) updates.status = req.body.status;
-    if (req.body.assigned_inspector !== undefined) {
-      updates.assigned_inspector = req.body.assigned_inspector;
+    if (!PS02_CATEGORIES.includes(finalCategory)) {
+      return res.status(400).json({ error: `Category must be one of: ${PS02_CATEGORIES.join(', ')}` });
     }
-    if (req.body.resolution_note !== undefined) updates.resolution_note = req.body.resolution_note;
-    if (resolutionPhotoUrl !== undefined) updates.resolution_photo_url = resolutionPhotoUrl;
-
-    if (isSupabaseConfigured) {
-      const { data, error } = await supabase
-        .from('complaints')
-        .update(updates)
-        .eq('id', id)
-        .select()
-        .maybeSingle();
-      if (error) throw new Error(error.message);
-      if (!data) return res.status(404).json({ error: 'Complaint not found' });
-
-      await recordAuditLog({
-        entity_type: 'complaint',
-        entity_id: id,
-        action: 'COMPLAINT_UPDATED',
-        actor: req.body.actor || 'Govt Nodal Officer',
-        details: { complaint_code: data.complaint_code, ...updates },
-      });
-      return res.json({ complaint: data });
+    if (overridden && overrideReason.length < 3) {
+      return res.status(400).json({ error: 'Provide a short reason when overriding the AI suggestion.' });
     }
-
-    const db = readDemoDb();
-    const idx = db.complaints.findIndex((c) => c.id === id);
-    if (idx === -1) return res.status(404).json({ error: 'Complaint not found' });
-    db.complaints[idx] = { ...db.complaints[idx], ...updates };
-    writeDemoDb(db);
 
     await recordAuditLog({
       entity_type: 'complaint',
       entity_id: id,
-      action: 'COMPLAINT_UPDATED',
-      actor: req.body.actor || 'Govt Nodal Officer',
-      details: { complaint_code: db.complaints[idx].complaint_code, ...updates },
+      action: overridden ? 'AI_OVERRIDDEN' : 'AI_CONFIRMED',
+      actor: req.user.name,
+      actor_role: req.user.role,
+      details: {
+        final_category: finalCategory,
+        overridden,
+        override_reason: overrideReason || null,
+      },
     });
-    res.json({ complaint: db.complaints[idx] });
+
+    res.json({ ok: true, final_category: finalCategory, overridden });
   } catch (err) {
     next(err);
   }
 });
 
-// POST /api/complaints/:id/upvote (Citizen confirms issue)
+// POST /api/complaints/:id/duplicate-review (Staff Link as duplicate / Mark as related / Dismiss)
+router.post('/:id/duplicate-review', requireStaffRole(STAFF_ACTION_ROLES), async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const relatedId = sanitizeText(req.body?.related_id, 80);
+    const decision = sanitizeText(req.body?.decision, 30);
+
+    if (!relatedId || !['confirmed', 'related', 'dismissed'].includes(decision)) {
+      return res.status(400).json({ error: 'related_id and valid decision (confirmed, related, dismissed) are required.' });
+    }
+
+    await recordAuditLog({
+      entity_type: 'complaint',
+      entity_id: id,
+      action: 'DUPLICATE_REVIEWED',
+      actor: req.user.name,
+      actor_role: req.user.role,
+      details: { related_id: relatedId, decision },
+    });
+
+    res.json({ ok: true, related_id: relatedId, decision });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/complaints/:id/recuse (Officer declares conflict & reroutes case upward)
+router.post('/:id/recuse', requireStaffRole(STAFF_ACTION_ROLES), async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const reason = sanitizeText(req.body?.reason, 300);
+    if (reason.length < 5) {
+      return res.status(400).json({ error: 'Provide a reason for declaring a conflict of interest.' });
+    }
+
+    const nextOwner = req.user.role === 'officer' ? 'Escalated to Level 2 Supervisor' : 'Escalated to Level 3 Admin';
+    await recordAuditLog({
+      entity_type: 'complaint',
+      entity_id: id,
+      action: 'COMPLAINT_RECUSED',
+      actor: req.user.name,
+      actor_role: req.user.role,
+      details: {
+        recused_actor_id: req.user.id,
+        reason,
+        rerouted_to: nextOwner,
+        ps02_status: 'Under Review',
+      },
+    });
+
+    res.json({ ok: true, message: `Recusal logged. Case rerouted (${nextOwner}).` });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/complaints/:id/reveal-pii (Requires typed reason; confidential identity restricted to Admin role)
+router.post('/:id/reveal-pii', requireStaffRole(STAFF_ACTION_ROLES), async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const reason = sanitizeText(req.body?.reason, 300);
+    const scope = req.body?.scope === 'identity' ? 'identity' : 'text_pii';
+
+    if (reason.length < 5) {
+      return res.status(400).json({ error: 'A typed justification (min 5 characters) is mandatory to reveal protected details.' });
+    }
+    if (scope === 'identity' && req.user.role !== 'admin') {
+      return res.status(403).json({
+        error: 'Only Admin role can reveal protected Confidential reporter identities.',
+      });
+    }
+
+    const { complaints, projects, auditLogs, settings } = await loadComplaintContext();
+    const rawFound = complaints.find((c) => c.id === id);
+    if (!rawFound) return res.status(404).json({ error: 'Complaint not found.' });
+
+    const enriched = enrichComplaintsList([rawFound], projects, auditLogs, {
+      viewerMode: 'staff',
+      slaClockOffsetDays: settings.slaClockOffsetDays,
+      includeRawPiiForComplaintId: rawFound.id,
+    });
+
+    if (doesStaffHaveConflict(enriched[0], req.user)) {
+      return res.status(403).json({ error: 'Access denied due to conflict-of-interest recusal.' });
+    }
+
+    await recordAuditLog({
+      entity_type: 'complaint',
+      entity_id: rawFound.id,
+      action: 'PII_REVEALED',
+      actor: req.user.name,
+      actor_role: req.user.role,
+      details: { complaint_code: rawFound.complaint_code, scope, reason },
+    });
+
+    res.json({
+      citizen_name: scope === 'identity' ? rawFound.citizen_name : enriched[0].citizen_name,
+      citizen_phone: rawFound.citizen_phone,
+      rawDescription: rawFound.description,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/complaints/:id/verify-evidence (Auditor & staff SHA-256 hash verification + audit log)
+router.get('/:id/verify-evidence', requireStaffRole(STAFF_READ_ROLES), async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const { complaints, projects, auditLogs, settings } = await loadComplaintContext();
+    const rawFound = complaints.find((c) => c.id === id);
+    if (!rawFound) return res.status(404).json({ error: 'Complaint not found.' });
+
+    const enriched = enrichComplaintsList([rawFound], projects, auditLogs, {
+      viewerMode: 'staff',
+      slaClockOffsetDays: settings.slaClockOffsetDays,
+    });
+    const item = enriched[0];
+    if (doesStaffHaveConflict(item, req.user)) {
+      return res.status(403).json({ error: 'Access denied due to recusal.' });
+    }
+
+    const results = [];
+    for (const ev of item.evidence_items || []) {
+      let computedSha256 = null;
+      let verified = false;
+      let note = '';
+      try {
+        computedSha256 = await computeEvidenceSha256(ev.url);
+        if (!ev.sha256) {
+          verified = Boolean(computedSha256);
+          note = 'Seeded external demo file hashed on read.';
+        } else {
+          verified = computedSha256 === ev.sha256;
+          note = verified ? 'SHA-256 fingerprint matches stored upload.' : 'HASH MISMATCH DETECTED!';
+        }
+      } catch (e) {
+        note = e.message;
+      }
+
+      results.push({
+        id: ev.id,
+        url: ev.url,
+        mime: ev.mime,
+        storedSha256: ev.sha256,
+        computedSha256,
+        verified,
+        note,
+      });
+    }
+
+    await recordAuditLog({
+      entity_type: 'complaint',
+      entity_id: item.id,
+      action: 'EVIDENCE_VERIFIED',
+      actor: req.user.name,
+      actor_role: req.user.role,
+      details: {
+        complaint_code: item.complaint_code,
+        fileCount: results.length,
+        allVerified: results.every((r) => r.verified),
+      },
+    });
+
+    res.json({
+      complaint_code: item.complaint_code,
+      results,
+      checkedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// PATCH /api/complaints/:id (Staff updates status, Right of Reply office response, neutral outcome)
+router.patch(
+  '/:id',
+  requireStaffRole(STAFF_ACTION_ROLES),
+  createSingleUploadMiddleware('resolution_photo'),
+  async (req, res, next) => {
+    try {
+      const { id } = req.params;
+      const { complaints, projects, auditLogs, settings } = await loadComplaintContext();
+      const rawFound = complaints.find((c) => c.id === id);
+      if (!rawFound) return res.status(404).json({ error: 'Complaint not found.' });
+
+      const currentEnriched = enrichComplaintsList([rawFound], projects, auditLogs, {
+        viewerMode: 'staff',
+        slaClockOffsetDays: settings.slaClockOffsetDays,
+      })[0];
+
+      if (doesStaffHaveConflict(currentEnriched, req.user)) {
+        return res.status(403).json({
+          error: 'Action blocked: conflict-of-interest recusal applies to this case.',
+        });
+      }
+
+      let resolutionPhotoUrl = req.body.resolution_photo_url;
+      if (req.file) {
+        const magic = verifyFileMagicBytes(req.file.buffer, req.file.mimetype);
+        if (!magic.valid) return res.status(400).json({ error: magic.error });
+        const baseUrl = `${req.protocol}://${req.get('host')}`;
+        const stored = await uploadEvidencePhoto(req.file, baseUrl, magic.safeExt);
+        resolutionPhotoUrl = stored?.url;
+      }
+
+      const ps02Status = req.body.status ? sanitizeText(req.body.status, 40) : currentEnriched.status;
+      const outcome = req.body.outcome ? sanitizeText(req.body.outcome, 60) : undefined;
+      const outcomeReason = req.body.outcome_reason ? sanitizeText(req.body.outcome_reason, 500) : undefined;
+      const officeResponse = req.body.office_response !== undefined ? sanitizeText(req.body.office_response, 1000) : undefined;
+
+      if (outcome && !NEUTRAL_OUTCOMES.has(outcome)) {
+        return res.status(400).json({
+          error: `Outcome must use neutral code: ${[...NEUTRAL_OUTCOMES].join(', ')}`,
+        });
+      }
+      if ((ps02Status === 'Resolved' || ps02Status === 'Closed' || outcome) && (!outcome || !outcomeReason || outcomeReason.length < 5)) {
+        return res.status(400).json({
+          error: 'Neutral outcome code and written justification (min 5 chars) are mandatory to resolve or close a case.',
+        });
+      }
+
+      const dbUpdates = {
+        updated_at: new Date().toISOString(),
+        status: mapPs02StatusToDb(ps02Status),
+      };
+      if (req.body.assigned_inspector !== undefined) {
+        dbUpdates.assigned_inspector = sanitizeText(req.body.assigned_inspector, 80);
+      }
+      if (req.body.resolution_note !== undefined) {
+        dbUpdates.resolution_note = sanitizeText(req.body.resolution_note, 1000);
+      }
+      if (resolutionPhotoUrl !== undefined) dbUpdates.resolution_photo_url = resolutionPhotoUrl;
+
+      let updatedRow = rawFound;
+      if (isSupabaseConfigured) {
+        const { data, error } = await supabase
+          .from('complaints')
+          .update(dbUpdates)
+          .eq('id', id)
+          .select()
+          .maybeSingle();
+        if (error) throw new Error(error.message);
+        updatedRow = data;
+      } else {
+        const db = readDemoDb();
+        const idx = db.complaints.findIndex((c) => c.id === id);
+        db.complaints[idx] = { ...db.complaints[idx], ...dbUpdates };
+        updatedRow = db.complaints[idx];
+        db.outbox.unshift({
+          id: crypto.randomUUID(),
+          complaint_code: rawFound.complaint_code,
+          channel: currentEnriched.contact_preference || 'Portal Only',
+          message: `Case ${rawFound.complaint_code} updated to "${ps02Status}".`,
+          created_at: new Date().toISOString(),
+        });
+        writeDemoDb(db);
+      }
+
+      await recordAuditLog({
+        entity_type: 'complaint',
+        entity_id: id,
+        action: 'COMPLAINT_UPDATED',
+        actor: req.user.name,
+        actor_role: req.user.role,
+        details: {
+          complaint_code: rawFound.complaint_code,
+          ps02_status: ps02Status,
+          assigned_inspector: dbUpdates.assigned_inspector,
+          resolution_note: dbUpdates.resolution_note,
+          office_response: officeResponse,
+          outcome,
+          outcome_reason: outcomeReason,
+          manual_priority: req.body.manual_priority || undefined,
+          priority_override_reason: req.body.priority_override_reason || undefined,
+        },
+      });
+
+      res.json({ complaint: { ...updatedRow, status: ps02Status } });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// POST /api/complaints/:id/upvote (Public local confirmation count)
 router.post('/:id/upvote', async (req, res, next) => {
   try {
     const { id } = req.params;

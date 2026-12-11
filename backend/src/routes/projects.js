@@ -6,9 +6,12 @@ const {
   readDemoDb,
   writeDemoDb,
   recordAuditLog,
+  getPlatformSettings,
 } = require('../db');
 const { evaluateProjectRedFlags } = require('../redFlags');
 const { enrichComplaintsList } = require('../complaintHelpers');
+const { sanitizeText } = require('../security');
+const { attachUserIfPresent, requireStaffRole, STAFF_ROLES } = require('../auth');
 
 const router = express.Router();
 
@@ -80,10 +83,11 @@ router.get('/', async (req, res, next) => {
   }
 });
 
-// GET /api/projects/:idOrCode
-router.get('/:idOrCode', async (req, res, next) => {
+// GET /api/projects/:idOrCode (Public returns anonymized complaint count; staff gets full case list)
+router.get('/:idOrCode', attachUserIfPresent, async (req, res, next) => {
   try {
     const rawIdOrCode = String(req.params.idOrCode || '').trim();
+    const settings = await getPlatformSettings();
     let project = null;
     let milestones = [];
     let expenses = [];
@@ -107,7 +111,7 @@ router.get('/:idOrCode', async (req, res, next) => {
             .select('*')
             .eq('entity_type', 'complaint')
             .order('created_at', { ascending: false })
-            .limit(100),
+            .limit(200),
         ]);
         milestones = mRes.data || [];
         expenses = eRes.data || [];
@@ -136,10 +140,16 @@ router.get('/:idOrCode', async (req, res, next) => {
       return res.status(404).json({ error: 'Project not found' });
     }
 
-    const enrichedComplaints = enrichComplaintsList(complaints, [project], auditLogs, {
-      isPublicView: req.query.public === 'true',
-    });
+    const isStaff = req.user && STAFF_ROLES.has(req.user.role);
     const audit = evaluateProjectRedFlags(project, complaints);
+    const enrichedComplaints = isStaff
+      ? enrichComplaintsList(complaints, [project], auditLogs, {
+          viewerMode: 'staff',
+          slaClockOffsetDays: settings.slaClockOffsetDays,
+          amountThreshold: settings.amountThreshold,
+        })
+      : [];
+
     res.json({
       project: {
         ...project,
@@ -150,14 +160,15 @@ router.get('/:idOrCode', async (req, res, next) => {
       milestones,
       expenses: expenses.map((e) => ({ ...e, amount: Number(e.amount) })),
       complaints: enrichedComplaints,
+      linkedComplaintsCount: complaints.length,
     });
   } catch (err) {
     next(err);
   }
 });
 
-// POST /api/projects (Govt creates new project)
-router.post('/', async (req, res, next) => {
+// POST /api/projects (Staff creates new project)
+router.post('/', requireStaffRole(['officer', 'supervisor', 'admin']), async (req, res, next) => {
   try {
     const body = req.body;
     const required = [
@@ -209,7 +220,8 @@ router.post('/', async (req, res, next) => {
         entity_type: 'project',
         entity_id: data.id,
         action: 'PROJECT_CREATED',
-        actor: project.officer_name,
+        actor: req.user.name,
+        actor_role: req.user.role,
         details: { project_code: data.project_code, approved_budget: data.approved_budget },
       });
       return res.status(201).json({ project: data });
@@ -222,7 +234,8 @@ router.post('/', async (req, res, next) => {
       entity_type: 'project',
       entity_id: project.id,
       action: 'PROJECT_CREATED',
-      actor: project.officer_name,
+      actor: req.user.name,
+      actor_role: req.user.role,
       details: { project_code: project.project_code, approved_budget: project.approved_budget },
     });
     res.status(201).json({ project });
@@ -231,8 +244,8 @@ router.post('/', async (req, res, next) => {
   }
 });
 
-// PATCH /api/projects/:id (Govt updates progress/status)
-router.patch('/:id', async (req, res, next) => {
+// PATCH /api/projects/:id (Staff updates progress/status)
+router.patch('/:id', requireStaffRole(['officer', 'supervisor', 'admin']), async (req, res, next) => {
   try {
     const { id } = req.params;
     const allowed = ['progress_percent', 'status', 'expected_end_date', 'description'];
@@ -254,7 +267,8 @@ router.patch('/:id', async (req, res, next) => {
         entity_type: 'project',
         entity_id: id,
         action: 'PROJECT_UPDATED',
-        actor: req.body.actor || 'Govt Officer',
+        actor: req.user.name,
+        actor_role: req.user.role,
         details: updates,
       });
       return res.json({ project: data });
@@ -269,7 +283,8 @@ router.patch('/:id', async (req, res, next) => {
       entity_type: 'project',
       entity_id: id,
       action: 'PROJECT_UPDATED',
-      actor: req.body.actor || 'Govt Officer',
+      actor: req.user.name,
+      actor_role: req.user.role,
       details: updates,
     });
     res.json({ project: db.projects[idx] });
@@ -278,11 +293,16 @@ router.patch('/:id', async (req, res, next) => {
   }
 });
 
-// POST /api/projects/:id/expenses (Govt logs new expense and updates spent_amount)
-router.post('/:id/expenses', async (req, res, next) => {
+// POST /api/projects/:id/expenses (Staff logs new expense and updates spent_amount)
+router.post('/:id/expenses', requireStaffRole(['officer', 'supervisor', 'admin']), async (req, res, next) => {
   try {
     const { id } = req.params;
-    const { title, vendor, amount, bill_reference, logged_by, expense_date } = req.body;
+    const title = sanitizeText(req.body.title, 160);
+    const vendor = sanitizeText(req.body.vendor, 120);
+    const amount = req.body.amount;
+    const bill_reference = sanitizeText(req.body.bill_reference, 60);
+    const logged_by = sanitizeText(req.body.logged_by || req.user.name, 80);
+    const expense_date = sanitizeText(req.body.expense_date, 20);
     if (!title || !vendor || !amount) {
       return res.status(400).json({ error: 'title, vendor, and amount are required' });
     }
@@ -329,7 +349,8 @@ router.post('/:id/expenses', async (req, res, next) => {
         entity_type: 'expense',
         entity_id: created.id,
         action: 'EXPENSE_LOGGED',
-        actor: expense.logged_by,
+        actor: req.user.name,
+        actor_role: req.user.role,
         details: { project_code: project.project_code, amount: parsedAmount, bill_reference: expense.bill_reference },
       });
 
@@ -349,7 +370,8 @@ router.post('/:id/expenses', async (req, res, next) => {
       entity_type: 'expense',
       entity_id: expense.id,
       action: 'EXPENSE_LOGGED',
-      actor: expense.logged_by,
+      actor: req.user.name,
+      actor_role: req.user.role,
       details: { project_code: proj.project_code, amount: parsedAmount, bill_reference: expense.bill_reference },
     });
 

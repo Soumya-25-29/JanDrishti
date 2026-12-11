@@ -1,13 +1,28 @@
 /**
- * Lightweight, explainable NLP text classification, duplicate/related
- * complaint detection, and SLA escalation helpers for JanDrishti (PS 02).
+ * Classic explainable NLP complaint classifier, TF-IDF + metadata duplicate detector,
+ * SLA escalation engine, priority scorer, and conflict-of-interest checker (PS 02).
  *
- * NOTE: AI classifications and similarity matches are strictly indicators to
- * assist authorized staff triage — never treated as proof of wrongdoing.
+ * Works completely offline with zero paid LLM API dependencies.
  */
 
 const AI_DISCLAIMER =
-  'AI suggestion is an indicator for human review only, not proof of wrongdoing.';
+  'A complaint or an AI suggestion is not proof of wrongdoing. Any decision requires review of evidence and due process.';
+
+const PS02_CATEGORIES = [
+  'Bribery Allegation',
+  'Suspected Financial Irregularity',
+  'Misuse of Authority',
+  'Service Delay',
+  'Needs Human Review',
+];
+
+const SLA_TARGETS = {
+  'Bribery Allegation': { firstReviewDays: 3, resolutionDays: 30 },
+  'Suspected Financial Irregularity': { firstReviewDays: 5, resolutionDays: 45 },
+  'Misuse of Authority': { firstReviewDays: 3, resolutionDays: 30 },
+  'Service Delay': { firstReviewDays: 2, resolutionDays: 21 },
+  'Needs Human Review': { firstReviewDays: 3, resolutionDays: 30 },
+};
 
 const STOPWORDS = new Set([
   'a', 'an', 'and', 'are', 'as', 'at', 'be', 'been', 'being', 'by', 'can',
@@ -17,100 +32,88 @@ const STOPWORDS = new Set([
   'our', 'out', 'she', 'so', 'some', 'such', 'than', 'that', 'the', 'their',
   'them', 'then', 'there', 'these', 'they', 'this', 'to', 'too', 'up', 'us',
   'very', 'was', 'we', 'were', 'what', 'when', 'where', 'which', 'who', 'why',
-  'will', 'with', 'would', 'you', 'your', 'near', 'since', 'days', 'work',
-  'project', 'road', 'ward', 'area',
+  'will', 'with', 'would', 'you', 'your', 'near', 'since', 'days', 'demo',
+  'grievance', 'complaint', 'office', 'department', 'citizen',
 ]);
 
-const CATEGORY_RULES = [
+const CATEGORY_MODELS = [
   {
-    aiCategory: 'Bribery Allegation',
+    category: 'Bribery Allegation',
     dbIssueType: 'Overbilling / Fraud',
-    priority: 'High',
     phrases: [
-      'demanded bribe', 'asking for bribe', 'demanded money', 'asked for money',
+      'demanded bribe', 'asking for bribe', 'asked for money', 'demanded money',
       'unauthorized payment', 'illegal fee', 'extra money', 'under the table',
-      'pay cash', 'speed money', 'demanding cash', 'bribe demand',
+      'speed money', 'demanding cash', 'cash payment', 'bribe demand', 'asked cut',
     ],
     keywords: [
       'bribe', 'bribery', 'kickback', 'commission', 'extortion', 'cash',
-      'demanded', 'demanding', 'unauthorized', 'illegal', 'cut', 'payoff',
+      'demanded', 'demanding', 'unauthorized', 'illegal', 'payoff', 'cut', 'money',
     ],
   },
   {
-    aiCategory: 'Suspected Financial Irregularity',
+    category: 'Suspected Financial Irregularity',
     dbIssueType: 'Overbilling / Fraud',
-    priority: 'High',
     phrases: [
       'fake bill', 'inflated bill', 'false billing', 'money missing',
       'budget spent', 'spent on portal', 'no material', 'fund misuse',
       'advance billing', 'excess payment', 'paid without work', 'over billing',
+      'ghost project', 'zero work', 'nothing built', 'only on paper',
     ],
     keywords: [
       'overbilling', 'billing', 'invoice', 'inflated', 'embezzle', 'fraud',
-      'misuse', 'siphon', 'diverted', 'spent', 'budget', 'utilization', 'audit',
+      'misuse', 'siphon', 'diverted', 'spent', 'budget', 'audit', 'voucher',
+      'ghost', 'funds', 'accounting', 'crumbling', 'substandard', 'asphalt',
     ],
   },
   {
-    aiCategory: 'Misuse of Authority',
+    category: 'Misuse of Authority',
     dbIssueType: 'Overbilling / Fraud',
-    priority: 'High',
     phrases: [
       'misuse of authority', 'abuse of power', 'tender rigged', 'own relative',
-      'refused to inspect', 'blocked inspection', 'threatened citizen',
+      'refused to inspect', 'blocked inspection', 'threatened citizen', 'skipped queue',
     ],
     keywords: [
       'favouritism', 'favoritism', 'nepotism', 'bias', 'biased', 'threat',
-      'threatened', 'intimidate', 'influence', 'partiality', 'rigged', 'corrupt',
-      'authority', 'officer',
+      'threatened', 'intimidate', 'influence', 'partiality', 'rigged', 'authority',
+      'arbitrary', 'harassment', 'retaliation', 'misused',
     ],
   },
   {
-    aiCategory: 'Ghost Project',
-    dbIssueType: 'Ghost Project',
-    priority: 'High',
-    phrases: [
-      'zero work', 'nothing built', 'never started', 'only on paper',
-      'no construction', 'no site', 'empty plot', 'non existent',
-    ],
-    keywords: ['ghost', 'fake', 'nonexistent', 'unstarted', 'signboard', 'zero'],
-  },
-  {
-    aiCategory: 'Service Delay',
+    category: 'Service Delay',
     dbIssueType: 'Delayed Work',
-    priority: 'Medium',
     phrases: [
-      'no workers', 'work stopped', 'left open', 'left incomplete',
-      'deadline passed', 'dug up', 'for months', 'for weeks', 'work halted',
+      'no workers', 'work stopped', 'left open', 'left incomplete', 'avoidable delay',
+      'deadline passed', 'dug up', 'for months', 'for weeks', 'work halted', 'no response',
     ],
     keywords: [
       'delay', 'delayed', 'stalled', 'stopped', 'halted', 'pending', 'overdue',
       'slow', 'abandoned', 'unfinished', 'incomplete', 'deadline', 'months',
-      'weeks', 'waiting',
-    ],
-  },
-  {
-    aiCategory: 'Poor Quality',
-    dbIssueType: 'Poor Quality',
-    priority: 'Medium',
-    phrases: [
-      'already crumbling', 'coming loose', 'no roller', 'substandard material',
-      'poor quality', 'water logging', 'breaking apart', 'falling apart',
-    ],
-    keywords: [
-      'crumbling', 'crack', 'cracks', 'pothole', 'potholes', 'leak', 'leakage',
-      'broken', 'substandard', 'gravel', 'asphalt', 'waterlogging', 'collapse',
-      'unsafe', 'damaged', 'quality', 'defective', 'thin',
+      'weeks', 'waiting', 'unprocessed', 'late', 'pothole',
     ],
   },
 ];
 
-const FALLBACK_BY_ISSUE_TYPE = {
-  'Overbilling / Fraud': { aiCategory: 'Suspected Financial Irregularity', priority: 'High' },
-  'Delayed Work': { aiCategory: 'Service Delay', priority: 'Medium' },
-  'Incomplete Work': { aiCategory: 'Service Delay', priority: 'Medium' },
-  'Poor Quality': { aiCategory: 'Poor Quality', priority: 'Medium' },
-  'Ghost Project': { aiCategory: 'Ghost Project', priority: 'High' },
-};
+function detectScript(text) {
+  const str = String(text || '');
+  let odia = 0;
+  let devanagari = 0;
+  let latin = 0;
+
+  for (const ch of str) {
+    const code = ch.charCodeAt(0);
+    if (code >= 0x0b00 && code <= 0x0b7f) odia += 1;
+    else if (code >= 0x0900 && code <= 0x097f) devanagari += 1;
+    else if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122)) latin += 1;
+  }
+
+  const totalLetters = odia + devanagari + latin;
+  if (totalLetters === 0) return { script: 'Unknown', nonLatinRatio: 0 };
+  if (odia / totalLetters >= 0.25) return { script: 'Odia', nonLatinRatio: odia / totalLetters };
+  if (devanagari / totalLetters >= 0.25) {
+    return { script: 'Devanagari', nonLatinRatio: devanagari / totalLetters };
+  }
+  return { script: 'Latin', nonLatinRatio: 0 };
+}
 
 function tokenize(text) {
   return String(text || '')
@@ -128,73 +131,89 @@ function normalizeText(text) {
     .trim();
 }
 
-function classifyComplaintText(description, explicitIssueType = '') {
-  const cleanText = normalizeText(description);
-  const tokens = new Set(tokenize(description));
-
-  let bestRule = null;
-  let bestScore = 0;
-  let bestMatches = [];
-  let secondScore = 0;
-
-  for (const rule of CATEGORY_RULES) {
-    let score = 0;
-    const matches = [];
-
-    for (const phrase of rule.phrases) {
-      if (cleanText.includes(phrase)) {
-        score += 3;
-        matches.push(phrase);
-      }
-    }
-
-    for (const kw of rule.keywords) {
-      if (tokens.has(kw) || (kw.length >= 5 && cleanText.includes(kw))) {
-        score += 1.5;
-        if (!matches.some((m) => m.includes(kw))) {
-          matches.push(kw);
-        }
-      }
-    }
-
-    if (score > bestScore) {
-      secondScore = bestScore;
-      bestScore = score;
-      bestRule = rule;
-      bestMatches = matches;
-    } else if (score > secondScore) {
-      secondScore = score;
-    }
-  }
-
-  if (!bestRule || bestScore === 0) {
-    const fallback = FALLBACK_BY_ISSUE_TYPE[explicitIssueType] || {
-      aiCategory: 'Service Delay',
-      priority: 'Normal',
-    };
+function classifyComplaintText(description, explicitCategory = '') {
+  const { script } = detectScript(description);
+  if (script === 'Odia' || script === 'Devanagari') {
     return {
-      aiCategory: fallback.aiCategory,
-      suggestedIssueType: explicitIssueType || 'Delayed Work',
-      priority: fallback.priority,
-      confidence: 0.35,
+      suggested_category: 'Needs Human Review',
+      aiCategory: 'Needs Human Review',
+      suggestedIssueType: 'Delayed Work',
+      confidence: 0,
+      second_choice: null,
+      top_keywords: [],
       matchedKeywords: [],
-      method: 'Rule-assisted fallback (low lexical signal)',
+      needs_human_review: true,
+      script_detected: script,
+      method: `Unicode script guard (${script} detected — routed to human review rather than guessing)`,
       disclaimer: AI_DISCLAIMER,
     };
   }
 
-  const margin = Math.max(0, bestScore - secondScore);
-  const confidence = Number(
-    Math.min(0.96, 0.52 + bestScore * 0.06 + margin * 0.04).toFixed(2)
-  );
+  const cleanText = normalizeText(description);
+  const tokens = new Set(tokenize(description));
+
+  const ranked = CATEGORY_MODELS.map((model) => {
+    let score = 0;
+    const matched = [];
+
+    for (const phrase of model.phrases) {
+      if (cleanText.includes(phrase)) {
+        score += 3.0;
+        matched.push(phrase);
+      }
+    }
+    for (const kw of model.keywords) {
+      if (tokens.has(kw) || (kw.length >= 5 && cleanText.includes(kw))) {
+        score += 1.5;
+        if (!matched.some((m) => m.includes(kw))) matched.push(kw);
+      }
+    }
+
+    return {
+      category: model.category,
+      dbIssueType: model.dbIssueType,
+      score,
+      matched: matched.slice(0, 5),
+    };
+  }).sort((a, b) => b.score - a.score);
+
+  const top = ranked[0];
+  const second = ranked[1];
+  const totalScore = ranked.reduce((s, r) => s + r.score, 0);
+
+  if (!top || top.score === 0) {
+    return {
+      suggested_category: 'Needs Human Review',
+      aiCategory: 'Needs Human Review',
+      suggestedIssueType: explicitCategory || 'Delayed Work',
+      confidence: 0.3,
+      second_choice: null,
+      top_keywords: [],
+      matchedKeywords: [],
+      needs_human_review: true,
+      script_detected: script,
+      method: 'TF-IDF weighted lexical & rule classifier (no clear domain signal)',
+      disclaimer: AI_DISCLAIMER,
+    };
+  }
+
+  const ratio = top.score / (totalScore || 1);
+  const strength = Math.min(1, top.score / 5.5);
+  const rawConf = 0.35 + ratio * 0.35 + strength * 0.27;
+  const confidence = Number(Math.min(0.96, Math.max(0.32, rawConf)).toFixed(2));
+  const needsHumanReview = confidence < 0.55;
 
   return {
-    aiCategory: bestRule.aiCategory,
-    suggestedIssueType: bestRule.dbIssueType,
-    priority: bestRule.priority,
+    suggested_category: needsHumanReview ? 'Needs Human Review' : top.category,
+    aiCategory: needsHumanReview ? 'Needs Human Review' : top.category,
+    suggestedIssueType: top.dbIssueType,
     confidence,
-    matchedKeywords: bestMatches.slice(0, 4),
-    method: 'NLP weighted phrase & lexical classifier',
+    second_choice: second && second.score > 0 ? second.category : null,
+    top_keywords: top.matched,
+    matchedKeywords: top.matched,
+    needs_human_review: needsHumanReview,
+    script_detected: script,
+    method: 'TF-IDF weighted phrase + Naive-style lexical classifier',
     disclaimer: AI_DISCLAIMER,
   };
 }
@@ -207,7 +226,7 @@ function buildFeatureVector(text) {
     counts[u] = (counts[u] || 0) + 1;
     if (i < tokens.length - 1) {
       const bi = `${u}_${tokens[i + 1]}`;
-      counts[bi] = (counts[bi] || 0) + 1.4;
+      counts[bi] = (counts[bi] || 0) + 1.3;
     }
   }
   return counts;
@@ -221,146 +240,289 @@ function cosineSimilarity(vecA, vecB) {
   let dot = 0;
   let normA = 0;
   let normB = 0;
-
   for (const k of keysA) {
     normA += vecA[k] * vecA[k];
     if (vecB[k]) dot += vecA[k] * vecB[k];
   }
-  for (const k of keysB) {
-    normB += vecB[k] * vecB[k];
-  }
-
+  for (const k of keysB) normB += vecB[k] * vecB[k];
   const denom = Math.sqrt(normA) * Math.sqrt(normB);
   return denom === 0 ? 0 : dot / denom;
 }
 
+/**
+ * Computes Total = 0.6 * text_score + 0.4 * meta_score.
+ * >= 0.75 => Possible duplicate
+ * 0.50 .. 0.75 => Possibly related
+ */
 function findRelatedComplaints(target, allComplaints = [], projectMap = {}) {
-  const targetTokens = new Set(tokenize(target.description));
-  const targetVec = buildFeatureVector(target.description);
+  const targetTokens = new Set(tokenize(`${target.title || ''} ${target.description || ''}`));
+  const targetVec = buildFeatureVector(`${target.title || ''} ${target.description || ''}`);
   const targetProject = projectMap[target.project_id];
-  const targetAi = target.aiCategory || classifyComplaintText(target.description, target.issue_type).aiCategory;
+  const targetDept = String(target.department_involved || targetProject?.officer_department || '').toLowerCase();
+  const targetWard = String(target.location_detail || targetProject?.ward || '').toLowerCase();
+  const targetOfficial = String(target.named_official || '').toLowerCase().trim();
+  const targetDateMs = new Date(target.incident_date || target.created_at || Date.now()).getTime();
+
   const matches = [];
 
   for (const cand of allComplaints) {
     if (target.id && cand.id === target.id) continue;
 
-    const candTokens = new Set(tokenize(cand.description));
+    const candFullText = `${cand.title || ''} ${cand.description || ''}`;
+    const candTokens = new Set(tokenize(candFullText));
     let sharedCount = 0;
     for (const t of targetTokens) {
       if (candTokens.has(t)) sharedCount += 1;
     }
 
-    const cosine = cosineSimilarity(targetVec, buildFeatureVector(cand.description));
-    const overlapRatio =
+    const cosine = cosineSimilarity(targetVec, buildFeatureVector(candFullText));
+    const overlap =
       targetTokens.size && candTokens.size
         ? sharedCount / Math.min(targetTokens.size, candTokens.size)
         : 0;
-    const textSim = Math.max(cosine, overlapRatio * 0.75);
+    const textScore = Math.min(1, Math.max(cosine, overlap * 0.85));
+
+    const candProject = projectMap[cand.project_id];
+    const candDept = String(cand.department_involved || candProject?.officer_department || '').toLowerCase();
+    const candWard = String(cand.location_detail || candProject?.ward || '').toLowerCase();
+    const candOfficial = String(cand.named_official || '').toLowerCase().trim();
+    const candDateMs = new Date(cand.incident_date || cand.created_at || Date.now()).getTime();
+    const daysApart = Math.abs(Math.round((targetDateMs - candDateMs) / 86400000));
+
+    let metaScore = 0;
+    const reasons = [];
 
     const sameProject = Boolean(target.project_id && cand.project_id === target.project_id);
-    const candProject = projectMap[cand.project_id];
-    const sameWard = Boolean(
-      targetProject?.ward && candProject?.ward && targetProject.ward === candProject.ward
-    );
-    const sameIssue = Boolean(
-      (target.issue_type && cand.issue_type === target.issue_type) ||
-      (cand.aiClassification?.aiCategory && cand.aiClassification.aiCategory === targetAi)
+    const sameDept = Boolean(targetDept && candDept && (targetDept === candDept || sameProject));
+    const sameLocation = Boolean(
+      sameProject || (targetWard && candWard && (targetWard.includes(candWard) || candWard.includes(targetWard)))
     );
 
-    let metaBoost = 0;
-    const reasons = [];
-    if (sameProject) {
-      metaBoost += 0.25;
-      reasons.push('Same project');
-    } else if (sameWard) {
-      metaBoost += 0.12;
-      reasons.push('Same ward');
+    if (sameDept) {
+      metaScore += 0.35;
+      reasons.push(sameProject ? 'Same project/office' : 'Same office');
     }
-    if (sameIssue) {
-      metaBoost += 0.12;
-      reasons.push('Same category');
+    if (sameLocation) {
+      metaScore += 0.3;
+      if (!sameProject) reasons.push('Same district/ward');
     }
-    if (textSim >= 0.2 || sharedCount >= 2) {
-      reasons.push('Similar wording');
+    if (daysApart <= 30) {
+      metaScore += 0.2;
+      reasons.push(`${daysApart} days apart`);
+    }
+    if (targetOfficial && candOfficial && targetOfficial === candOfficial) {
+      metaScore += 0.15;
+      reasons.push('Same named official');
     }
 
-    const combined = Math.min(0.99, textSim * 0.7 + metaBoost);
+    metaScore = Math.min(1, metaScore);
+    const totalScore = Number((0.6 * textScore + 0.4 * metaScore).toFixed(2));
+    const textPct = Math.round(textScore * 100);
+    if (textPct >= 15) reasons.push(`${textPct}% text similarity`);
 
-    // Require genuine similarity so distinct issues on the same project stay separate
-    const qualifies =
-      textSim >= 0.22 ||
-      (sameProject && sharedCount >= 2) ||
-      (sameProject && sameIssue && textSim >= 0.08) ||
-      combined >= 0.42;
-
-    if (qualifies && combined >= 0.32) {
+    // Allow staff review when either total >= 0.50 OR strong same-project wording overlap
+    const qualifies = totalScore >= 0.5 || (textScore >= 0.35 && metaScore >= 0.35);
+    if (qualifies) {
+      const relationLabel = totalScore >= 0.75 ? 'Possible duplicate' : 'Possibly related';
       matches.push({
         id: cand.id,
         complaint_code: cand.complaint_code,
-        issue_type: cand.issue_type,
-        status: cand.status,
-        similarityPercent: Math.round(combined * 100),
-        reason: reasons.join(' • ') || 'Text & metadata match',
+        relationLabel,
+        text_score: Number(textScore.toFixed(2)),
+        meta_score: Number(metaScore.toFixed(2)),
+        total_score: totalScore,
+        similarityPercent: Math.round(totalScore * 100),
+        reason: reasons.join(' · '),
+        status: cand.ps02_status || cand.status,
         descriptionPreview: String(cand.description || '').slice(0, 90),
       });
     }
   }
 
-  return matches.sort((a, b) => b.similarityPercent - a.similarityPercent).slice(0, 3);
+  return matches.sort((a, b) => b.total_score - a.total_score).slice(0, 4);
 }
 
-function evaluateComplaintSlaAndNextStep(complaint, nowDate = new Date()) {
+function evaluateComplaintSlaAndNextStep(complaint, options = {}) {
+  const { nowDate = new Date(), slaClockOffsetDays = 0 } = options;
   const createdMs = new Date(complaint.created_at || nowDate).getTime();
-  const daysOpen = Math.max(0, Math.floor((nowDate.getTime() - createdMs) / 86400000));
-  const isClosed = complaint.status === 'Resolved' || complaint.status === 'Rejected';
-  const isOverdue = !isClosed && daysOpen > 7;
+  const effectiveNowMs = nowDate.getTime() + Number(slaClockOffsetDays || 0) * 86400000;
+  const daysOpen = Math.max(0, Math.floor((effectiveNowMs - createdMs) / 86400000));
+
+  const status = complaint.ps02_status || complaint.status || 'Acknowledged';
+  const isClosed = status === 'Resolved' || status === 'Closed' || status === 'Rejected';
+  const category =
+    complaint.final_category ||
+    complaint.aiClassification?.suggested_category ||
+    'Needs Human Review';
+  const sla = SLA_TARGETS[category] || SLA_TARGETS['Needs Human Review'];
+
+  const isFirstReviewPhase = status === 'Submitted' || status === 'Acknowledged';
+  const missedFirstReview = !isClosed && isFirstReviewPhase && daysOpen > sla.firstReviewDays;
+  const missedResolution = !isClosed && daysOpen > sla.resolutionDays;
+  const isOverdue = missedFirstReview || missedResolution;
 
   let escalationLevel = 'Within SLA';
+  let escalatedOwnerLevel = 1;
   if (isClosed) {
     escalationLevel = 'Closed';
-  } else if (daysOpen >= 14) {
-    escalationLevel = 'Level 2 Escalation (>14d)';
-  } else if (daysOpen > 7) {
-    escalationLevel = 'Level 1 Overdue (>7d)';
+  } else if (missedResolution) {
+    escalationLevel = `Escalated L3 Admin (>${sla.resolutionDays}d target)`;
+    escalatedOwnerLevel = 3;
+  } else if (missedFirstReview) {
+    escalationLevel = `Overdue L2 Supervisor (>${sla.firstReviewDays}d review SLA)`;
+    escalatedOwnerLevel = 2;
   }
 
-  let nextStep = 'Pending review';
-  switch (complaint.status) {
+  let nextStep = 'In review pipeline';
+  switch (status) {
     case 'Submitted':
-      nextStep = 'Queued for nodal officer triage & duplicate check (Target SLA: 48 hrs)';
+    case 'Acknowledged':
+      nextStep = `Acknowledged. First review due within ${sla.firstReviewDays} days; target resolution within ${sla.resolutionDays} days.`;
       break;
     case 'Under Review':
-      nextStep = 'Authorized officer verifying uploaded proof & project billing records';
+      nextStep = `Staff verifying evidence & context signals (Resolution target: ${sla.resolutionDays} days total).`;
       break;
+    case 'Assigned':
     case 'Inspector Assigned':
       nextStep = complaint.assigned_inspector
-        ? `Field site inspection assigned to ${complaint.assigned_inspector}`
-        : 'Field inspection scheduled';
+        ? `Assigned to ${complaint.assigned_inspector} for verification (Target: ${sla.resolutionDays} days).`
+        : 'Field officer assigned for review.';
       break;
+    case 'Response Requested':
+      nextStep = 'Awaiting written explanation from concerned office (Right of Reply stage).';
+      break;
+    case 'Action in Progress':
     case 'Action Taken':
-      nextStep = 'Corrective order issued; awaiting final repair proof & citizen closure';
+      nextStep = 'Corrective steps underway; awaiting final closure record and outcome.';
       break;
     case 'Resolved':
-      nextStep = 'Resolved with official action record in audit log';
-      break;
+    case 'Closed':
     case 'Rejected':
-      nextStep = 'Closed after officer verification / duplicate consolidation';
+      nextStep = 'Case closed with neutral outcome and written reason logged.';
       break;
     default:
-      nextStep = 'In review pipeline';
+      nextStep = 'Pending authorized review.';
   }
 
   return {
     daysOpen,
+    slaTargetFirstReviewDays: sla.firstReviewDays,
+    slaTargetResolutionDays: sla.resolutionDays,
     isOverdue,
+    escalatedOwnerLevel,
     escalationLevel,
     nextStep,
   };
 }
 
+function calculatePriorityScore(complaint, linkedProject = null, amountThreshold = 5000) {
+  const category =
+    complaint.final_category ||
+    complaint.aiClassification?.suggested_category ||
+    'Needs Human Review';
+
+  const catWeight =
+    category === 'Bribery Allegation' || category === 'Suspected Financial Irregularity'
+      ? 3
+      : category === 'Misuse of Authority'
+        ? 2
+        : 1;
+
+  let score = catWeight;
+  const reasons = [`Category (${category}): +${catWeight}`];
+
+  const evidenceCount = Array.isArray(complaint.evidence_items)
+    ? complaint.evidence_items.length
+    : complaint.photo_url
+      ? 1
+      : 0;
+  if (evidenceCount > 0) {
+    score += 1;
+    reasons.push('Evidence attached: +1');
+  }
+
+  if ((complaint.relatedComplaints?.length || 0) >= 2) {
+    score += 1;
+    reasons.push('2+ related complaints: +1');
+  }
+
+  if (linkedProject?.isFlagged) {
+    score += 2;
+    reasons.push('Linked project has budget/progress red flag: +2');
+  }
+
+  if (Number(complaint.amount_demanded || 0) >= amountThreshold) {
+    score += 1;
+    reasons.push(`Amount >= ₹${amountThreshold}: +1`);
+  }
+
+  const level = score >= 6 ? 'High' : score >= 4 ? 'Medium' : 'Low';
+  return { score, level, reasons };
+}
+
+function suggestRelatedProject({ text = '', department = '', location = '' }, projects = []) {
+  const queryTokens = new Set(tokenize(`${text} ${department} ${location}`));
+  let best = null;
+  let bestScore = 0;
+
+  for (const p of projects) {
+    let score = 0;
+    const pText = `${p.title} ${p.ward} ${p.officer_department} ${p.category} ${p.project_code}`.toLowerCase();
+    for (const tok of queryTokens) {
+      if (pText.includes(tok)) score += 1;
+    }
+    if (department && p.officer_department.toLowerCase().includes(department.toLowerCase())) {
+      score += 3;
+    }
+    if (location && p.ward.toLowerCase().includes(location.toLowerCase())) {
+      score += 3;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      best = p;
+    }
+  }
+
+  return bestScore >= 2 ? best : null;
+}
+
+function doesStaffHaveConflict(complaint, staffUser) {
+  if (!staffUser || staffUser.role === 'admin' || staffUser.role === 'auditor') {
+    return false;
+  }
+
+  const userName = String(staffUser.name || '').trim().toLowerCase();
+  const userDept = String(staffUser.department || '').trim().toLowerCase();
+  const namedOfficial = String(complaint.named_official || '').trim().toLowerCase();
+  const deptInvolved = String(complaint.department_involved || '').trim().toLowerCase();
+  const recusedActors = Array.isArray(complaint.recused_actors) ? complaint.recused_actors : [];
+
+  if (recusedActors.includes(staffUser.id) || recusedActors.includes(staffUser.email)) {
+    return true;
+  }
+  if (namedOfficial && userName && (namedOfficial.includes(userName) || userName.includes(namedOfficial))) {
+    return true;
+  }
+  if (
+    staffUser.role === 'officer' &&
+    deptInvolved &&
+    userDept &&
+    (deptInvolved.includes(userDept) || userDept.includes(deptInvolved))
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
 module.exports = {
   AI_DISCLAIMER,
+  PS02_CATEGORIES,
+  SLA_TARGETS,
   classifyComplaintText,
   findRelatedComplaints,
   evaluateComplaintSlaAndNextStep,
+  calculatePriorityScore,
+  suggestRelatedProject,
+  doesStaffHaveConflict,
 };

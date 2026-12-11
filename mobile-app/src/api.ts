@@ -1,10 +1,8 @@
 import type {
-  AiClassification,
   Complaint,
   Expense,
   Milestone,
   Project,
-  RelatedComplaint,
 } from './types';
 
 let currentApiUrl =
@@ -47,47 +45,73 @@ export const mobileApi = {
       milestones: Milestone[];
       expenses: Expense[];
       complaints: Complaint[];
-    }>(`/api/projects/${idOrCode}?public=true`),
+      linkedComplaintsCount: number;
+    }>(`/api/projects/${idOrCode}`),
 
-  getComplaints: () => req<{ complaints: Complaint[] }>('/api/complaints?public=true'),
-
-  trackComplaint: (code: string) =>
-    req<{ complaint: Complaint }>(`/api/complaints/track/${encodeURIComponent(code)}`),
-
-  classifyComplaint: (payload: {
+  precheckComplaint: (payload: {
     description: string;
-    issue_type?: string;
-    project_id?: string;
+    department?: string;
+    location?: string;
   }) =>
     req<{
-      classification: AiClassification;
-      relatedComplaints: RelatedComplaint[];
-    }>('/api/complaints/classify', {
+      piiDetected: Array<{ type: string; count: number }>;
+      suggestedProject: {
+        id: string;
+        project_code: string;
+        title: string;
+        ward: string;
+        officer_department: string;
+      } | null;
+    }>('/api/complaints/precheck', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
 
-  upvoteComplaint: (id: string) =>
-    req<{ complaint: Complaint }>(`/api/complaints/${id}/upvote`, { method: 'POST' }),
+  trackComplaintWithKey: (complaint_code: string, tracking_key: string) =>
+    req<{ complaint: Complaint }>('/api/complaints/track', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ complaint_code, tracking_key }),
+    }),
+
+  sendFollowUp: (id: string, message: string, tracking_key: string) =>
+    req<{ followUp: { id: string; senderRole: string; senderName: string; message: string; created_at: string } }>(
+      `/api/complaints/${id}/follow-up`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message, tracking_key }),
+      }
+    ),
 
   submitComplaint: async (payload: {
     project_id: string;
+    title?: string;
+    service_category: string;
+    department_involved?: string;
+    location_detail?: string;
+    named_official?: string;
+    amount_demanded?: string;
     citizen_name?: string;
     citizen_phone?: string;
-    issue_type: string;
     description: string;
     incident_date?: string;
     contact_preference?: string;
-    confidentiality_mode?: 'anonymous' | 'restricted' | 'standard';
+    confidentiality_mode?: 'anonymous' | 'confidential' | 'identified';
     latitude?: number | null;
     longitude?: number | null;
     photoUri?: string | null;
   }) => {
     const formData = new FormData();
     formData.append('project_id', payload.project_id);
-    formData.append('issue_type', payload.issue_type);
+    if (payload.title) formData.append('title', payload.title);
+    formData.append('service_category', payload.service_category);
     formData.append('description', payload.description);
+    if (payload.department_involved) formData.append('department_involved', payload.department_involved);
+    if (payload.location_detail) formData.append('location_detail', payload.location_detail);
+    if (payload.named_official) formData.append('named_official', payload.named_official);
+    if (payload.amount_demanded) formData.append('amount_demanded', payload.amount_demanded);
     if (payload.incident_date) formData.append('incident_date', payload.incident_date);
     if (payload.contact_preference) {
       formData.append('contact_preference', payload.contact_preference);
@@ -108,8 +132,8 @@ export const mobileApi = {
       const filename = payload.photoUri.split('/').pop() || 'evidence.jpg';
       const extMatch = /\.(\w+)$/.exec(filename);
       const ext = extMatch ? extMatch[1].toLowerCase() : 'jpeg';
-      const mimeType = ext === 'pdf' ? 'application/pdf' : `image/${ext === 'jpg' ? 'jpeg' : ext}`;
-      formData.append('photo', {
+      const mimeType = ext === 'png' ? 'image/png' : 'image/jpeg';
+      formData.append('evidence', {
         uri: payload.photoUri,
         name: filename,
         type: mimeType,
@@ -123,14 +147,16 @@ export const mobileApi = {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to submit complaint');
     return data as {
-      complaint: Complaint;
       acknowledgement: {
-        trackingCode: string;
+        complaintId: string;
+        complaint_code: string;
+        tracking_key: string;
+        status: string;
         submittedAt: string;
         nextStep: string;
+        slaTargetResolutionDays: number;
         confidentialityMode: string;
-        aiClassification: AiClassification;
-        relatedComplaints: RelatedComplaint[];
+        dueProcessNotice: string;
       };
     };
   },

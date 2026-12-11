@@ -45,24 +45,12 @@ export interface Milestone {
   due_date: string | null;
 }
 
-export interface AiClassification {
-  aiCategory: string;
-  suggestedIssueType: string;
-  priority: 'High' | 'Medium' | 'Normal';
-  confidence: number;
-  matchedKeywords: string[];
-  method: string;
-  disclaimer: string;
-}
-
-export interface RelatedComplaint {
+export interface FollowUpMessage {
   id: string;
-  complaint_code: string;
-  issue_type: string;
-  status: string;
-  similarityPercent: number;
-  reason: string;
-  descriptionPreview: string;
+  senderRole: string;
+  senderName: string;
+  message: string;
+  created_at: string;
 }
 
 export interface Complaint {
@@ -71,24 +59,25 @@ export interface Complaint {
   project_id: string;
   project_title?: string;
   project_code?: string;
+  title?: string;
   citizen_name: string;
   issue_type: string;
+  final_category?: string | null;
   description: string;
   photo_url: string | null;
   distance_from_site_meters: number | null;
   upvotes: number;
   status: string;
   assigned_inspector: string | null;
+  office_response?: string | null;
+  outcome?: string | null;
+  outcome_reason?: string | null;
   resolution_note: string | null;
   resolution_photo_url: string | null;
+  follow_ups?: FollowUpMessage[];
   created_at: string;
-  aiClassification?: AiClassification;
-  relatedComplaints?: RelatedComplaint[];
   daysOpen?: number;
   isOverdue?: boolean;
   escalationLevel?: string;
   nextStep?: string;
-  incident_date?: string | null;
-  contact_preference?: string;
-  confidentiality_mode?: string;
 }

@@ -1,9 +1,9 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import Link from 'next/link';
 import {
   ShieldCheck,
-  Sparkles,
   Search,
   MapPin,
   Lock,
@@ -13,153 +13,248 @@ import {
   Copy,
   FileText,
   Clock,
-  ArrowRight,
+  Send,
+  LogIn,
+  LogOut,
+  Printer,
+  ChevronRight,
+  ChevronLeft,
+  Sparkles,
 } from 'lucide-react';
-import { api } from '@/lib/api';
-import type { AiClassification, Complaint, Project, RelatedComplaint } from '@/types';
+import { api, formatINR } from '@/lib/api';
+import {
+  DUE_PROCESS_CITIZEN_NOTICE,
+  SERVICE_CATEGORIES,
+  STATUS_BADGE_MAP,
+} from '@/lib/constants';
+import type { Complaint, Project, UserProfile } from '@/types';
 
 interface Props {
-  onSwitchToOfficer: () => void;
+  currentUser: UserProfile | null;
+  onOpenAuth: () => void;
+  onLogout: () => void;
 }
 
-const ISSUE_TYPES = [
-  'Poor Quality',
-  'Incomplete Work',
-  'Delayed Work',
-  'Overbilling / Fraud',
-  'Ghost Project',
+const TIMELINE_STEPS = [
+  'Acknowledged',
+  'Under Review',
+  'Assigned',
+  'Response Requested',
+  'Action in Progress',
+  'Resolved',
 ];
 
-const TRACKING_STEPS = ['Submitted', 'Under Review', 'Inspector Assigned', 'Action Taken', 'Resolved'];
+function maskTextLocally(text: string): string {
+  return text
+    .replace(/(?:\+91[\s-]?)?[6-9]\d{9}\b/g, '[REDACTED-PHONE]')
+    .replace(/\b\d{4}[\s-]?\d{4}[\s-]?\d{4}\b/g, '[REDACTED-ID]')
+    .replace(/\b[A-Z]{5}\d{4}[A-Z]\b/gi, '[REDACTED-PAN]')
+    .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[REDACTED-EMAIL]');
+}
 
-export default function CitizenPortal({ onSwitchToOfficer }: Props) {
-  const [subTab, setSubTab] = useState<'submit' | 'track'>('submit');
+export default function CitizenPortal({ currentUser, onOpenAuth, onLogout }: Props) {
+  const [section, setSection] = useState<'home' | 'submit' | 'track' | 'projects'>('home');
+  const [wizardStep, setWizardStep] = useState<1 | 2 | 3 | 4>(1);
+
   const [projects, setProjects] = useState<Project[]>([]);
+  const [publicSummary, setPublicSummary] = useState<{
+    totalProjects: number;
+    totalApprovedBudget: number;
+    totalSpentAmount: number;
+    openComplaintsCount: number;
+    resolvedComplaintsCount: number;
+  } | null>(null);
 
-  // Registration form state
-  const [projectId, setProjectId] = useState('');
-  const [issueType, setIssueType] = useState('Poor Quality');
-  const [incidentDate, setIncidentDate] = useState(() => new Date().toISOString().slice(0, 10));
+  // Step 1: Incident state
+  const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
-  const [confidentiality, setConfidentiality] = useState<'anonymous' | 'restricted' | 'standard'>(
+  const [serviceCategory, setServiceCategory] = useState<string>(SERVICE_CATEGORIES[0]);
+  const [department, setDepartment] = useState('');
+  const [incidentDate, setIncidentDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [locationDetail, setLocationDetail] = useState('');
+  const [namedOfficial, setNamedOfficial] = useState('');
+  const [amountDemanded, setAmountDemanded] = useState('');
+  const [projectId, setProjectId] = useState('');
+  const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
+
+  // Step 2: Evidence files (up to 5)
+  const [evidenceFiles, setEvidenceFiles] = useState<File[]>([]);
+
+  // Step 3: Privacy & confidentiality
+  const [confidentiality, setConfidentiality] = useState<'anonymous' | 'confidential' | 'identified'>(
     'anonymous'
   );
-  const [contactPref, setContactPref] = useState<'Anonymous / None' | 'Portal Only' | 'Phone Update'>(
-    'Portal Only'
-  );
+  const [contactPref, setContactPref] = useState<'Portal Only' | 'SMS' | 'Email'>('Portal Only');
   const [citizenName, setCitizenName] = useState('');
   const [citizenPhone, setCitizenPhone] = useState('');
-  const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
-  const [evidenceFile, setEvidenceFile] = useState<File | null>(null);
+  const [citizenEmail, setCitizenEmail] = useState('');
 
-  // AI classification + duplicate check state
-  const [analyzing, setAnalyzing] = useState(false);
-  const [aiResult, setAiResult] = useState<AiClassification | null>(null);
-  const [relatedMatches, setRelatedMatches] = useState<RelatedComplaint[]>([]);
+  // Step 4: Confirmation & Honeypot
+  const [confirmFictional, setConfirmFictional] = useState(false);
+  const [honeypot, setHoneypot] = useState('');
 
-  // Submission + acknowledgement state
+  // Precheck helper (PII safety & project auto-suggest ONLY)
+  const [piiWarnings, setPiiWarnings] = useState<Array<{ type: string; count: number }>>([]);
+  const [suggestedProj, setSuggestedProj] = useState<{
+    id: string;
+    project_code: string;
+    title: string;
+  } | null>(null);
+
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [acknowledgement, setAcknowledgement] = useState<{
-    trackingCode: string;
+    complaintId: string;
+    complaint_code: string;
+    tracking_key: string;
+    status: string;
     submittedAt: string;
     nextStep: string;
+    slaTargetResolutionDays: number;
     confidentialityMode: string;
-    aiClassification: AiClassification;
-    relatedComplaints: RelatedComplaint[];
+    dueProcessNotice: string;
   } | null>(null);
 
   // Tracking tab state
-  const [trackCode, setTrackCode] = useState('CMP-1001');
+  const [trackCode, setTrackCode] = useState('');
+  const [trackKey, setTrackKey] = useState('');
   const [trackingLoading, setTrackingLoading] = useState(false);
   const [trackedComplaint, setTrackedComplaint] = useState<Complaint | null>(null);
   const [trackError, setTrackError] = useState<string | null>(null);
-  const [publicFeed, setPublicFeed] = useState<Complaint[]>([]);
+  const [replyText, setReplyText] = useState('');
+  const [replySending, setReplySending] = useState(false);
+  const [copiedMsg, setCopiedMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    Promise.all([api.getProjects(), api.getComplaints({ publicView: true })])
-      .then(([pRes, cRes]) => {
+    Promise.all([api.getProjects(), api.getPublicSummary()])
+      .then(([pRes, sRes]) => {
         setProjects(pRes.projects);
-        if (pRes.projects[0]) setProjectId(pRes.projects[0].id);
-        setPublicFeed(cRes.complaints);
+        setPublicSummary(sRes.publicSummary);
       })
       .catch(() => {
-        // Initial load handled smoothly on user actions
+        // Non-blocking initial fetch
       });
   }, []);
 
-  const handleAnalyzeWithAi = async () => {
-    if (!description.trim()) return;
-    setAnalyzing(true);
+  const runPrecheck = async () => {
+    if (!description.trim() && !department.trim() && !locationDetail.trim()) return;
     try {
-      const res = await api.classifyComplaint({
+      const res = await api.precheckComplaint({
         description: description.trim(),
-        issue_type: issueType,
-        project_id: projectId,
+        department: department.trim(),
+        location: locationDetail.trim(),
       });
-      setAiResult(res.classification);
-      setRelatedMatches(res.relatedComplaints);
+      setPiiWarnings(res.piiDetected);
+      setSuggestedProj(res.suggestedProject);
     } catch {
-      // Non-fatal helper error
-    } finally {
-      setAnalyzing(false);
+      // Optional helper
     }
   };
 
   const handleGetGps = () => {
     if (!navigator.geolocation) {
-      setFormError('GPS geolocation is not supported in this browser.');
+      setFormError('GPS location is unavailable in this browser.');
       return;
     }
     navigator.geolocation.getCurrentPosition(
       (pos) => setCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
-      () => setFormError('Location permission declined or unavailable.')
+      () => setFormError('Location permission denied or unavailable.')
     );
+  };
+
+  const handleFilesSelected = (files: FileList | null) => {
+    if (!files) return;
+    setFormError(null);
+    const merged = [...evidenceFiles, ...Array.from(files)].slice(0, 5);
+    for (const f of merged) {
+      if (f.size > 5 * 1024 * 1024) {
+        setFormError(`"${f.name}" exceeds the 5 MB file limit.`);
+        return;
+      }
+      if (!['image/jpeg', 'image/png', 'application/pdf'].includes(f.type)) {
+        setFormError(`"${f.name}" must be JPG, PNG, or PDF.`);
+        return;
+      }
+    }
+    setEvidenceFiles(merged);
+  };
+
+  const handleNextStep = async () => {
+    setFormError(null);
+    if (wizardStep === 1) {
+      if (description.trim().length < 30) {
+        setFormError('Please provide at least 30 characters describing the incident.');
+        return;
+      }
+      const maxAllowed = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+      if (!incidentDate || incidentDate > maxAllowed) {
+        setFormError('Incident date cannot be in the future.');
+        return;
+      }
+      await runPrecheck();
+    }
+    if (wizardStep === 3 && confidentiality !== 'anonymous') {
+      if (contactPref === 'SMS' && !citizenPhone.trim()) {
+        setFormError('Enter a demo phone number or choose Portal Only contact.');
+        return;
+      }
+      if (contactPref === 'Email' && !citizenEmail.trim()) {
+        setFormError('Enter a demo email or choose Portal Only contact.');
+        return;
+      }
+    }
+    setWizardStep((prev) => (prev < 4 ? ((prev + 1) as 1 | 2 | 3 | 4) : prev));
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
-    if (!projectId || !description.trim()) {
-      setFormError('Please select a public project and describe the incident.');
+    if (!confirmFictional) {
+      setFormError('Please confirm that this submission uses fictional demo data only.');
       return;
     }
 
     setSubmitting(true);
     try {
       const fd = new FormData();
-      fd.append('project_id', projectId);
-      fd.append('issue_type', issueType);
+      fd.append('title', title.trim() || `${serviceCategory} Report`);
       fd.append('description', description.trim());
+      fd.append('service_category', serviceCategory);
+      fd.append('department_involved', department.trim());
       fd.append('incident_date', incidentDate);
-      fd.append('confidentiality_mode', confidentiality);
-      fd.append('contact_preference', contactPref);
-      if (confidentiality !== 'anonymous' && citizenName.trim()) {
-        fd.append('citizen_name', citizenName.trim());
-      }
-      if (confidentiality !== 'anonymous' && citizenPhone.trim()) {
-        fd.append('citizen_phone', citizenPhone.trim());
-      }
+      fd.append('location_detail', locationDetail.trim());
+      if (namedOfficial.trim()) fd.append('named_official', namedOfficial.trim());
+      if (amountDemanded.trim()) fd.append('amount_demanded', amountDemanded.trim());
+      if (projectId) fd.append('project_id', projectId);
       if (coords) {
         fd.append('latitude', String(coords.lat));
         fd.append('longitude', String(coords.lng));
       }
-      if (evidenceFile) {
-        fd.append('photo', evidenceFile);
+      fd.append('confidentiality_mode', confidentiality);
+      fd.append('contact_preference', confidentiality === 'anonymous' ? 'Portal Only' : contactPref);
+      if (confidentiality !== 'anonymous') {
+        if (citizenName.trim()) fd.append('citizen_name', citizenName.trim());
+        const contactVal = contactPref === 'Email' ? citizenEmail.trim() : citizenPhone.trim();
+        if (contactVal) fd.append('citizen_phone', contactVal);
+      }
+      if (honeypot) fd.append('website_url', honeypot);
+      for (const file of evidenceFiles) {
+        fd.append('evidence', file);
       }
 
       const res = await api.submitCitizenComplaint(fd);
       setAcknowledgement(res.acknowledgement);
-      setTrackCode(res.acknowledgement.trackingCode);
-      setDescription('');
-      setEvidenceFile(null);
-      setAiResult(null);
-      setRelatedMatches([]);
+      setTrackCode(res.acknowledgement.complaint_code);
+      setTrackKey(res.acknowledgement.tracking_key);
 
-      const refreshed = await api.getComplaints({ publicView: true });
-      setPublicFeed(refreshed.complaints);
+      // Reset inputs safely
+      setTitle('');
+      setDescription('');
+      setEvidenceFiles([]);
+      setConfirmFictional(false);
+      setWizardStep(1);
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Submission failed');
+      setFormError(err instanceof Error ? err.message : 'Complaint submission failed');
     } finally {
       setSubmitting(false);
     }
@@ -167,393 +262,868 @@ export default function CitizenPortal({ onSwitchToOfficer }: Props) {
 
   const handleTrackLookup = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (!trackCode.trim()) return;
-    setTrackingLoading(true);
     setTrackError(null);
+    setTrackingLoading(true);
     try {
-      const res = await api.trackComplaint(trackCode.trim());
+      const res = await api.trackComplaintWithKey(trackCode.trim(), trackKey.trim());
       setTrackedComplaint(res.complaint);
     } catch (err) {
       setTrackedComplaint(null);
-      setTrackError(err instanceof Error ? err.message : 'Complaint not found');
+      setTrackError(err instanceof Error ? err.message : 'Invalid complaint ID or tracking key.');
     } finally {
       setTrackingLoading(false);
+    }
+  };
+
+  const handleCitizenReply = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!trackedComplaint || replyText.trim().length < 3) return;
+    setReplySending(true);
+    try {
+      await api.sendFollowUp(trackedComplaint.id, {
+        message: replyText.trim(),
+        tracking_key: trackKey.trim(),
+      });
+      setReplyText('');
+      await handleTrackLookup();
+    } catch (err) {
+      setTrackError(err instanceof Error ? err.message : 'Unable to send follow-up reply.');
+    } finally {
+      setReplySending(false);
+    }
+  };
+
+  const copyText = (val: string, label: string) => {
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText(val);
+      setCopiedMsg(`${label} copied`);
+      setTimeout(() => setCopiedMsg(null), 2000);
     }
   };
 
   return (
     <div className="min-h-screen bg-slate-50">
       <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-600 text-white">
               <ShieldCheck className="h-5 w-5" />
             </div>
             <div>
               <h1 className="text-lg font-extrabold text-slate-900">
-                JanDrishti Citizen Grievance Portal
+                JanDrishti: Citizen Grievance &amp; Accountability Portal
               </h1>
               <p className="text-xs text-slate-500">
-                Report corruption or public-service irregularities securely & track resolution
+                Report service delays or suspected irregularities safely and track resolution with a secret key
               </p>
             </div>
           </div>
 
-          <button
-            onClick={onSwitchToOfficer}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-bold text-indigo-700 hover:bg-indigo-100"
-          >
-            Government Officer Login
-            <ArrowRight className="h-3.5 w-3.5" />
-          </button>
+          <div className="flex items-center gap-2">
+            {currentUser ? (
+              <div className="flex items-center gap-2">
+                <span className="rounded-lg bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-700">
+                  Signed in: <strong>{currentUser.name}</strong> ({currentUser.role})
+                </span>
+                <button
+                  type="button"
+                  onClick={onLogout}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  Log Out
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={onOpenAuth}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700"
+              >
+                <LogIn className="h-3.5 w-3.5" />
+                Log In / Register
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="mx-auto flex max-w-5xl gap-6 px-4 sm:px-6">
-          <button
-            onClick={() => setSubTab('submit')}
-            className={`border-b-2 py-2.5 text-sm font-semibold ${
-              subTab === 'submit'
-                ? 'border-indigo-600 text-indigo-600'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
-            }`}
-          >
-            Submit Grievance / Corruption Report
-          </button>
-          <button
-            onClick={() => {
-              setSubTab('track');
-              handleTrackLookup();
-            }}
-            className={`border-b-2 py-2.5 text-sm font-semibold ${
-              subTab === 'track'
-                ? 'border-indigo-600 text-indigo-600'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
-            }`}
-          >
-            Track Complaint Status ({publicFeed.length})
-          </button>
-        </div>
+        <nav
+          aria-label="Citizen sections"
+          className="mx-auto flex max-w-6xl flex-wrap gap-5 px-4 text-sm font-semibold sm:px-6"
+        >
+          {[
+            { id: 'home', label: 'Overview' },
+            { id: 'submit', label: 'Submit a Complaint' },
+            { id: 'track', label: 'Track with Secret Key' },
+            { id: 'projects', label: `Public Works Explorer (${projects.length})` },
+          ].map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setSection(t.id as 'home' | 'submit' | 'track' | 'projects')}
+              className={`border-b-2 py-2.5 transition-colors ${
+                section === t.id
+                  ? 'border-indigo-600 text-indigo-600'
+                  : 'border-transparent text-slate-500 hover:text-slate-900'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </nav>
       </header>
 
-      <main className="mx-auto max-w-5xl space-y-6 px-4 py-6 sm:px-6">
-        {subTab === 'submit' ? (
-          <div className="grid gap-6 lg:grid-cols-3">
-            <form
-              onSubmit={handleSubmit}
-              className="space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm lg:col-span-2"
-            >
-              <div>
-                <h2 className="text-base font-bold text-slate-900">
-                  Guided Incident Registration
-                </h2>
-                <p className="text-xs text-slate-500">
-                  AI helps suggest categories & detect related submissions. Submissions do not constitute proof without human verification.
-                </p>
-              </div>
-
-              {formError && (
-                <div className="rounded-lg bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
-                  {formError}
+      <main className="mx-auto max-w-6xl space-y-6 px-4 py-6 sm:px-6">
+        {/* HOME LANDING SECTION */}
+        {section === 'home' && (
+          <div className="space-y-6">
+            <div className="grid gap-4 md:grid-cols-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setAcknowledgement(null);
+                  setSection('submit');
+                }}
+                className="flex flex-col justify-between rounded-2xl border border-indigo-200 bg-white p-6 text-left shadow-sm transition hover:border-indigo-400 hover:shadow"
+              >
+                <div>
+                  <span className="inline-flex rounded-lg bg-indigo-50 p-2.5 text-indigo-600">
+                    <FileText className="h-5 w-5" />
+                  </span>
+                  <h2 className="mt-4 text-lg font-extrabold text-slate-900">Submit a Complaint</h2>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                    4-step guided reporting with Anonymous, Confidential, or Identified protection and magic-byte validated evidence uploads.
+                  </p>
                 </div>
-              )}
+                <span className="mt-4 inline-flex items-center gap-1 text-xs font-bold text-indigo-700">
+                  Start Guided Form <ChevronRight className="h-4 w-4" />
+                </span>
+              </button>
 
-              {acknowledgement && (
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-xs text-emerald-900">
-                  <div className="flex items-center gap-2 text-sm font-bold text-emerald-800">
-                    <CheckCircle2 className="h-4 w-4" />
-                    Complaint Registered — Tracking ID: {acknowledgement.trackingCode}
+              <button
+                type="button"
+                onClick={() => setSection('track')}
+                className="flex flex-col justify-between rounded-2xl border border-emerald-200 bg-white p-6 text-left shadow-sm transition hover:border-emerald-400 hover:shadow"
+              >
+                <div>
+                  <span className="inline-flex rounded-lg bg-emerald-50 p-2.5 text-emerald-700">
+                    <Search className="h-5 w-5" />
+                  </span>
+                  <h2 className="mt-4 text-lg font-extrabold text-slate-900">Track a Complaint</h2>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                    Enter your Complaint ID and 12-character Secret Key to check live SLA progress and exchange follow-up replies securely.
+                  </p>
+                </div>
+                <span className="mt-4 inline-flex items-center gap-1 text-xs font-bold text-emerald-700">
+                  Open Secure Tracker <ChevronRight className="h-4 w-4" />
+                </span>
+              </button>
+
+              <Link
+                href="/privacy"
+                className="flex flex-col justify-between rounded-2xl border border-amber-200 bg-white p-6 text-left shadow-sm transition hover:border-amber-400 hover:shadow"
+              >
+                <div>
+                  <span className="inline-flex rounded-lg bg-amber-50 p-2.5 text-amber-700">
+                    <Lock className="h-5 w-5" />
+                  </span>
+                  <h2 className="mt-4 text-lg font-extrabold text-slate-900">
+                    How Your Privacy Is Protected
+                  </h2>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                    Understand limits of anonymity, role-based visibility rules, hash-chained audit logs, and data retention timelines.
+                  </p>
+                </div>
+                <span className="mt-4 inline-flex items-center gap-1 text-xs font-bold text-amber-800">
+                  Read Privacy &amp; Limits <ChevronRight className="h-4 w-4" />
+                </span>
+              </Link>
+            </div>
+
+            {publicSummary && (
+              <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Aggregate Public Transparency Snapshot (Demo Data)
+                  </h3>
+                  <span className="text-[11px] text-slate-500">
+                    Individual complaints remain private &amp; accessible only with ID + Secret Key
+                  </span>
+                </div>
+                <div className="mt-4 grid gap-4 sm:grid-cols-4 text-xs">
+                  <div className="rounded-xl bg-slate-50 p-3.5">
+                    <div className="text-slate-500 font-semibold">Monitored Works</div>
+                    <div className="mt-1 text-xl font-extrabold text-slate-900">
+                      {publicSummary.totalProjects}
+                    </div>
                   </div>
-                  <p className="mt-1">
-                    <strong>Next Step:</strong> {acknowledgement.nextStep}
-                  </p>
-                  <p className="mt-1 text-emerald-700">
-                    Privacy: {acknowledgement.confidentialityMode} • AI Triage:{' '}
-                    {acknowledgement.aiClassification.aiCategory}
-                  </p>
+                  <div className="rounded-xl bg-slate-50 p-3.5">
+                    <div className="text-slate-500 font-semibold">Approved Budget</div>
+                    <div className="mt-1 text-xl font-extrabold text-indigo-700">
+                      {formatINR(publicSummary.totalApprovedBudget)}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-slate-50 p-3.5">
+                    <div className="text-slate-500 font-semibold">Reported Spend</div>
+                    <div className="mt-1 text-xl font-extrabold text-slate-900">
+                      {formatINR(publicSummary.totalSpentAmount)}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-slate-50 p-3.5">
+                    <div className="text-slate-500 font-semibold">Resolved Grievances</div>
+                    <div className="mt-1 text-xl font-extrabold text-emerald-700">
+                      {publicSummary.resolvedComplaintsCount}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 4-STEP SUBMISSION WIZARD */}
+        {section === 'submit' && (
+          <div className="mx-auto max-w-3xl space-y-5">
+            {acknowledgement ? (
+              <div className="rounded-2xl border border-emerald-300 bg-white p-6 shadow-sm space-y-4">
+                <div className="flex items-center gap-3 text-emerald-800">
+                  <CheckCircle2 className="h-7 w-7 text-emerald-600" />
+                  <div>
+                    <h2 className="text-lg font-extrabold">
+                      Complaint Registered &amp; Acknowledged
+                    </h2>
+                    <p className="text-xs text-slate-600">{acknowledgement.dueProcessNotice}</p>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-xs text-rose-900">
+                  <strong>Important — Save this Secret Key now. It cannot be recovered:</strong>
+                  <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                    <div className="rounded-lg bg-white p-3 ring-1 ring-rose-200">
+                      <div className="text-[11px] font-semibold text-slate-500">Complaint ID</div>
+                      <div className="mt-0.5 flex items-center justify-between font-mono text-base font-extrabold text-slate-900">
+                        {acknowledgement.complaint_code}
+                        <button
+                          type="button"
+                          onClick={() => copyText(acknowledgement.complaint_code, 'Complaint ID')}
+                          className="rounded p-1 text-indigo-600 hover:bg-indigo-50"
+                          aria-label="Copy Complaint ID"
+                        >
+                          <Copy className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </div>
+                    <div className="rounded-lg bg-white p-3 ring-1 ring-rose-200">
+                      <div className="text-[11px] font-semibold text-slate-500">Secret Tracking Key</div>
+                      <div className="mt-0.5 flex items-center justify-between font-mono text-base font-extrabold text-rose-700">
+                        {acknowledgement.tracking_key}
+                        <button
+                          type="button"
+                          onClick={() => copyText(acknowledgement.tracking_key, 'Tracking Key')}
+                          className="rounded p-1 text-indigo-600 hover:bg-indigo-50"
+                          aria-label="Copy Secret Key"
+                        >
+                          <Copy className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                  {copiedMsg && (
+                    <div className="mt-2 font-bold text-emerald-700">{copiedMsg}!</div>
+                  )}
+                </div>
+
+                <div className="rounded-xl bg-slate-50 p-4 text-xs text-slate-700 space-y-1">
+                  <div>
+                    <strong>Status:</strong> {acknowledgement.status}
+                  </div>
+                  <div>
+                    <strong>Confidentiality Level:</strong> {acknowledgement.confidentialityMode}
+                  </div>
+                  <div>
+                    <strong>Next Steps:</strong> {acknowledgement.nextStep}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-3">
                   <button
                     type="button"
                     onClick={() => {
-                      setSubTab('track');
+                      setSection('track');
                       handleTrackLookup();
                     }}
-                    className="mt-2 inline-flex items-center gap-1 rounded-md bg-emerald-700 px-3 py-1 font-semibold text-white hover:bg-emerald-800"
+                    className="rounded-xl bg-indigo-600 px-5 py-2.5 text-xs font-bold text-white hover:bg-indigo-700"
                   >
-                    Track {acknowledgement.trackingCode} Now
+                    Track Status with Key
                   </button>
-                </div>
-              )}
-
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700">
-                    Public Work / Service *
-                  </label>
-                  <select
-                    value={projectId}
-                    onChange={(e) => setProjectId(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  >
-                    {projects.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.project_code} — {p.title}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700">
-                    Incident Date
-                  </label>
-                  <input
-                    type="date"
-                    value={incidentDate}
-                    onChange={(e) => setIncidentDate(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <div className="flex items-center justify-between">
-                  <label className="block text-xs font-semibold text-slate-700">
-                    Incident Details *
-                  </label>
                   <button
                     type="button"
-                    onClick={handleAnalyzeWithAi}
-                    disabled={analyzing || !description.trim()}
-                    className="inline-flex items-center gap-1 rounded-md bg-indigo-50 px-2.5 py-1 text-[11px] font-bold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50"
+                    onClick={() => window.print()}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
                   >
-                    <Sparkles className="h-3 w-3" />
-                    {analyzing ? 'Analyzing...' : 'AI Classify & Check Duplicates'}
+                    <Printer className="h-4 w-4" />
+                    Print Acknowledgement
                   </button>
-                </div>
-                <textarea
-                  rows={4}
-                  required
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  onBlur={handleAnalyzeWithAi}
-                  placeholder="Describe what happened (e.g., bribe demand, inflated billing, stalled drainage work, poor road quality)..."
-                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                />
-              </div>
-
-              {aiResult && (
-                <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5 text-xs">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="font-bold text-indigo-900">
-                      AI Suggestion: {aiResult.aiCategory} ({Math.round(aiResult.confidence * 100)}% confidence • Priority: {aiResult.priority})
-                    </div>
-                    {issueType !== aiResult.suggestedIssueType && (
-                      <button
-                        type="button"
-                        onClick={() => setIssueType(aiResult.suggestedIssueType)}
-                        className="rounded-md bg-indigo-600 px-2.5 py-1 font-semibold text-white hover:bg-indigo-700"
-                      >
-                        Apply ({aiResult.suggestedIssueType})
-                      </button>
-                    )}
-                  </div>
-                  {aiResult.matchedKeywords.length > 0 && (
-                    <div className="mt-1 text-indigo-700">
-                      Detected cues: {aiResult.matchedKeywords.join(', ')}
-                    </div>
-                  )}
-                  <div className="mt-1.5 font-medium text-slate-600">{aiResult.disclaimer}</div>
-                </div>
-              )}
-
-              {relatedMatches.length > 0 && (
-                <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900">
-                  <div className="flex items-center gap-1.5 font-bold">
-                    <Copy className="h-3.5 w-3.5" />
-                    Possible Related Submissions Found ({relatedMatches.length})
-                  </div>
-                  <div className="mt-1.5 space-y-1">
-                    {relatedMatches.map((m) => (
-                      <div key={m.id} className="rounded bg-white/80 px-2.5 py-1.5">
-                        <strong>{m.complaint_code}</strong> ({m.similarityPercent}% similarity • {m.reason}) — Status: {m.status}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700">
-                    Grievance Category *
-                  </label>
-                  <select
-                    value={issueType}
-                    onChange={(e) => setIssueType(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  >
-                    {ISSUE_TYPES.map((t) => (
-                      <option key={t} value={t}>
-                        {t}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700">
-                    Site GPS Verification
-                  </label>
                   <button
                     type="button"
-                    onClick={handleGetGps}
-                    className="mt-1 flex w-full items-center justify-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+                    onClick={() => setAcknowledgement(null)}
+                    className="rounded-xl border border-slate-300 px-4 py-2.5 text-xs font-semibold text-slate-600 hover:bg-slate-50"
                   >
-                    <MapPin className="h-3.5 w-3.5" />
-                    {coords
-                      ? `GPS Tagged (${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)})`
-                      : 'Attach Browser GPS'}
+                    File Another Report
                   </button>
                 </div>
               </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700">
-                  Supporting Evidence (JPG, PNG, WEBP, or PDF — max 5 MB)
-                </label>
-                <div className="mt-1 flex items-center gap-3 rounded-lg border border-dashed border-slate-300 p-3">
-                  <Upload className="h-4 w-4 text-slate-400" />
-                  <input
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp,application/pdf"
-                    onChange={(e) => setEvidenceFile(e.target.files?.[0] || null)}
-                    className="text-xs text-slate-600"
-                  />
+            ) : (
+              <form
+                onSubmit={handleSubmit}
+                className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-5"
+              >
+                <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-900">
+                  Fictional Data Notice: Submit synthetic test scenarios only. No real names, phone numbers, or allegations.
                 </div>
-              </div>
 
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3">
-                <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
-                  <Lock className="h-3.5 w-3.5 text-indigo-600" />
-                  Privacy & Confidentiality Options
-                </div>
-                <div className="grid gap-2 sm:grid-cols-3 text-xs">
+                {/* 4-Step Progress Bar */}
+                <div className="grid grid-cols-4 gap-2 text-center text-xs">
                   {[
-                    { id: 'anonymous', label: 'Anonymous (Recommended)' },
-                    { id: 'restricted', label: 'Restricted (Officer Only)' },
-                    { id: 'standard', label: 'Standard Named' },
-                  ].map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => {
-                        setConfidentiality(opt.id as 'anonymous' | 'restricted' | 'standard');
-                        if (opt.id === 'anonymous') setContactPref('Anonymous / None');
-                        else if (contactPref === 'Anonymous / None') setContactPref('Portal Only');
-                      }}
-                      className={`rounded-lg border px-2.5 py-2 font-semibold ${
-                        confidentiality === opt.id
-                          ? 'border-indigo-600 bg-indigo-50 text-indigo-700'
-                          : 'border-slate-200 bg-white text-slate-600'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
+                    { num: 1, label: '1. Incident' },
+                    { num: 2, label: '2. Evidence' },
+                    { num: 3, label: '3. Privacy' },
+                    { num: 4, label: '4. Review' },
+                  ].map((s) => (
+                    <div key={s.num}>
+                      <div
+                        className={`h-2 rounded-full ${
+                          wizardStep >= s.num ? 'bg-indigo-600' : 'bg-slate-200'
+                        }`}
+                      />
+                      <span
+                        className={`mt-1 block font-bold ${
+                          wizardStep === s.num ? 'text-indigo-700' : 'text-slate-500'
+                        }`}
+                      >
+                        {s.label}
+                      </span>
+                    </div>
                   ))}
                 </div>
 
-                {confidentiality !== 'anonymous' && (
-                  <div className="grid gap-3 sm:grid-cols-3">
-                    <input
-                      type="text"
-                      placeholder="Your Name (Optional)"
-                      value={citizenName}
-                      onChange={(e) => setCitizenName(e.target.value)}
-                      className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
-                    />
-                    <input
-                      type="text"
-                      placeholder="Phone (Officer Follow-up)"
-                      value={citizenPhone}
-                      onChange={(e) => setCitizenPhone(e.target.value)}
-                      className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
-                    />
-                    <select
-                      value={contactPref}
-                      onChange={(e) =>
-                        setContactPref(
-                          e.target.value as 'Anonymous / None' | 'Portal Only' | 'Phone Update'
-                        )
-                      }
-                      className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
-                    >
-                      <option value="Portal Only">Contact: Portal Only</option>
-                      <option value="Phone Update">Contact: Phone Update</option>
-                    </select>
+                {formError && (
+                  <div className="rounded-lg bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">
+                    {formError}
                   </div>
                 )}
 
-                <p className="text-[11px] leading-relaxed text-slate-500">
-                  <strong>Limits to Anonymity:</strong> Anonymous or restricted reports hide your name and phone from public feeds. However, anonymous submissions cannot receive direct phone follow-ups, and statutory/court summons may legally require verified witness records if pursued formally.
-                </p>
-              </div>
+                {/* STEP 1: INCIDENT */}
+                {wizardStep === 1 && (
+                  <div className="space-y-4">
+                    <div>
+                      <label htmlFor="cmp-title" className="block text-xs font-semibold text-slate-700">
+                        Short Incident Title
+                      </label>
+                      <input
+                        id="cmp-title"
+                        type="text"
+                        value={title}
+                        onChange={(e) => setTitle(e.target.value)}
+                        placeholder="e.g., Delayed water meter approval at Sector 4 office"
+                        className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                      />
+                    </div>
 
-              <button
-                type="submit"
-                disabled={submitting}
-                className="w-full rounded-xl bg-indigo-600 py-3 text-sm font-bold text-white hover:bg-indigo-700 disabled:opacity-50"
-              >
-                {submitting ? 'Submitting Secure Report...' : 'Submit Grievance & Get Tracking ID'}
-              </button>
-            </form>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div>
+                        <label htmlFor="cmp-cat" className="block text-xs font-semibold text-slate-700">
+                          Service Category *
+                        </label>
+                        <select
+                          id="cmp-cat"
+                          value={serviceCategory}
+                          onChange={(e) => setServiceCategory(e.target.value)}
+                          className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                        >
+                          {SERVICE_CATEGORIES.map((cat) => (
+                            <option key={cat} value={cat}>
+                              {cat}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
 
-            {/* Right Sidebar: Procedural Fairness & Guidelines */}
-            <div className="space-y-4">
-              <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-                <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900">
-                  <AlertTriangle className="h-4 w-4 text-amber-600" />
-                  Due Process & Fairness
-                </h3>
-                <ul className="mt-3 space-y-2 text-xs text-slate-600">
-                  <li>• Every report receives a unique ID (e.g., <code className="font-mono">CMP-1001</code>).</li>
-                  <li>• AI categories and similarity alerts assist officer triage and are never treated as proof of misconduct.</li>
-                  <li>• Open complaints exceeding 7 days automatically trigger SLA escalation badges on the officer dashboard.</li>
-                  <li>• Synthetic demo scenarios are displayed here for hackathon evaluation.</li>
-                </ul>
-              </div>
+                      <div>
+                        <label htmlFor="cmp-date" className="block text-xs font-semibold text-slate-700">
+                          Incident Date * (Not future)
+                        </label>
+                        <input
+                          id="cmp-date"
+                          type="date"
+                          required
+                          max={new Date().toISOString().slice(0, 10)}
+                          value={incidentDate}
+                          onChange={(e) => setIncidentDate(e.target.value)}
+                          className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                        />
+                      </div>
+                    </div>
 
-              <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-                <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900">
-                  <FileText className="h-4 w-4 text-indigo-600" />
-                  Accepted Evidence & Security
-                </h3>
-                <p className="mt-2 text-xs text-slate-600">
-                  Files are validated by MIME type & size (JPG, PNG, WEBP, PDF up to 5 MB) before cloud storage. Public feeds automatically strip reporter phone numbers.
-                </p>
-              </div>
-            </div>
+                    <div>
+                      <label htmlFor="cmp-desc" className="block text-xs font-semibold text-slate-700">
+                        Incident Description * (minimum 30 characters — {description.trim().length}/30)
+                      </label>
+                      <textarea
+                        id="cmp-desc"
+                        rows={4}
+                        value={description}
+                        onChange={(e) => setDescription(e.target.value)}
+                        onBlur={runPrecheck}
+                        placeholder="Describe clearly what happened, when, and what service or record was affected (fictional test example)..."
+                        className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                      />
+                    </div>
+
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div>
+                        <label htmlFor="cmp-dept" className="block text-xs font-semibold text-slate-700">
+                          Department / Office Involved
+                        </label>
+                        <input
+                          id="cmp-dept"
+                          type="text"
+                          value={department}
+                          onChange={(e) => setDepartment(e.target.value)}
+                          placeholder="e.g., Electricity Sub-Division / PWD"
+                          className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                        />
+                      </div>
+
+                      <div>
+                        <label htmlFor="cmp-loc" className="block text-xs font-semibold text-slate-700">
+                          Location (District / Ward / Office)
+                        </label>
+                        <input
+                          id="cmp-loc"
+                          type="text"
+                          value={locationDetail}
+                          onChange={(e) => setLocationDetail(e.target.value)}
+                          placeholder="e.g., Ward 12, Bhubaneswar"
+                          className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div>
+                        <label htmlFor="cmp-official" className="block text-xs font-semibold text-slate-700">
+                          Named Official (Optional — triggers conflict recusal check)
+                        </label>
+                        <input
+                          id="cmp-official"
+                          type="text"
+                          value={namedOfficial}
+                          onChange={(e) => setNamedOfficial(e.target.value)}
+                          placeholder="Fictional name/designation if applicable"
+                          className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="cmp-amount" className="block text-xs font-semibold text-slate-700">
+                          Amount Demanded / Irregularity Value ₹ (Optional)
+                        </label>
+                        <input
+                          id="cmp-amount"
+                          type="number"
+                          min="0"
+                          value={amountDemanded}
+                          onChange={(e) => setAmountDemanded(e.target.value)}
+                          placeholder="e.g., 5000"
+                          className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div>
+                        <label htmlFor="cmp-proj" className="block text-xs font-semibold text-slate-700">
+                          Related Public Work Project (Optional)
+                        </label>
+                        <select
+                          id="cmp-proj"
+                          value={projectId}
+                          onChange={(e) => setProjectId(e.target.value)}
+                          className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                        >
+                          <option value="">Auto-match by department / location</option>
+                          {projects.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.project_code} — {p.title}
+                            </option>
+                          ))}
+                        </select>
+                        {suggestedProj && !projectId && (
+                          <button
+                            type="button"
+                            onClick={() => setProjectId(suggestedProj.id)}
+                            className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-bold text-indigo-700 hover:underline"
+                          >
+                            <Sparkles className="h-3 w-3" />
+                            Suggested match: {suggestedProj.project_code} ({suggestedProj.title}) — Click to link
+                          </button>
+                        )}
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700">
+                          Site GPS Tag (Optional)
+                        </label>
+                        <button
+                          type="button"
+                          onClick={handleGetGps}
+                          className="mt-1 flex w-full items-center justify-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
+                        >
+                          <MapPin className="h-3.5 w-3.5" />
+                          {coords
+                            ? `Tagged (${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)})`
+                            : 'Attach Device GPS'}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* STEP 2: EVIDENCE */}
+                {wizardStep === 2 && (
+                  <div className="space-y-4">
+                    <h3 className="text-sm font-bold text-slate-900">
+                      Attach Supporting Evidence (Optional)
+                    </h3>
+                    <p className="text-xs text-slate-600">
+                      Allowed types: <strong>JPG, PNG, and PDF only</strong>. Maximum <strong>5 files</strong>, up to <strong>5 MB per file</strong>. Server checks binary magic bytes and stores each file under a random UUID with a SHA-256 fingerprint.
+                    </p>
+
+                    <label className="flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 p-6 text-center hover:border-indigo-400">
+                      <Upload className="h-6 w-6 text-indigo-600" />
+                      <span className="mt-2 text-xs font-bold text-slate-800">
+                        Click to choose JPG, PNG, or PDF files
+                      </span>
+                      <input
+                        type="file"
+                        multiple
+                        accept="image/jpeg,image/png,application/pdf"
+                        onChange={(e) => handleFilesSelected(e.target.files)}
+                        className="hidden"
+                      />
+                    </label>
+
+                    {evidenceFiles.length > 0 && (
+                      <div className="space-y-2">
+                        {evidenceFiles.map((f, idx) => (
+                          <div
+                            key={`${f.name}-${idx}`}
+                            className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
+                          >
+                            <span className="truncate font-semibold text-slate-800">
+                              {f.name} ({Math.max(1, Math.round(f.size / 1024))} KB)
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEvidenceFiles(evidenceFiles.filter((_, i) => i !== idx))
+                              }
+                              className="font-bold text-rose-600 hover:underline"
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* STEP 3: PRIVACY & LIMITS OF ANONYMITY */}
+                {wizardStep === 3 && (
+                  <div className="space-y-4">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-800">
+                        Choose Confidentiality Level
+                      </label>
+                      <div className="mt-2 grid gap-2.5 sm:grid-cols-3 text-xs">
+                        {[
+                          {
+                            id: 'anonymous',
+                            title: 'Anonymous',
+                            desc: 'No name or contact asked or stored. Track with ID + Key only.',
+                          },
+                          {
+                            id: 'confidential',
+                            title: 'Confidential',
+                            desc: 'Identity withheld from officers; Admin reveal requires logged reason.',
+                          },
+                          {
+                            id: 'identified',
+                            title: 'Identified',
+                            desc: 'Name & contact visible to assigned reviewing officer.',
+                          },
+                        ].map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => {
+                              setConfidentiality(
+                                opt.id as 'anonymous' | 'confidential' | 'identified'
+                              );
+                              if (opt.id === 'anonymous') setContactPref('Portal Only');
+                            }}
+                            className={`rounded-xl border p-3 text-left ${
+                              confidentiality === opt.id
+                                ? 'border-indigo-600 bg-indigo-50 ring-1 ring-indigo-600'
+                                : 'border-slate-200 bg-white'
+                            }`}
+                          >
+                            <div className="font-bold text-slate-900">{opt.title}</div>
+                            <div className="mt-1 text-[11px] text-slate-600">{opt.desc}</div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {piiWarnings.length > 0 && confidentiality !== 'identified' && (
+                      <div className="rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-xs text-rose-900">
+                        <div className="font-bold">
+                          Whistleblower PII Guard: Detected sensitive patterns in your description (
+                          {piiWarnings.map((p) => p.type).join(', ')})
+                        </div>
+                        <p className="mt-1">
+                          To protect anonymity, mask personal phone/ID/PAN/email patterns before submitting.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDescription((d) => maskTextLocally(d));
+                            setPiiWarnings([]);
+                          }}
+                          className="mt-2 rounded-lg bg-rose-700 px-3 py-1.5 font-bold text-white hover:bg-rose-800"
+                        >
+                          One-Click Mask PII in Description
+                        </button>
+                      </div>
+                    )}
+
+                    {confidentiality !== 'anonymous' && (
+                      <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
+                        <div className="grid gap-3 sm:grid-cols-2">
+                          <div>
+                            <label className="block text-xs font-semibold text-slate-700">
+                              Reporter Name (Fictional)
+                            </label>
+                            <input
+                              type="text"
+                              value={citizenName}
+                              onChange={(e) => setCitizenName(e.target.value)}
+                              placeholder="Demo Citizen Name"
+                              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-xs font-semibold text-slate-700">
+                              Update Preference
+                            </label>
+                            <select
+                              value={contactPref}
+                              onChange={(e) =>
+                                setContactPref(e.target.value as 'Portal Only' | 'SMS' | 'Email')
+                              }
+                              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                            >
+                              <option value="Portal Only">Portal Only (Secret Key)</option>
+                              <option value="SMS">SMS (Demo Outbox)</option>
+                              <option value="Email">Email (Demo Outbox)</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        {contactPref === 'SMS' && (
+                          <input
+                            type="text"
+                            value={citizenPhone}
+                            onChange={(e) => setCitizenPhone(e.target.value)}
+                            placeholder="Fictional demo phone (e.g., +91-9000000105)"
+                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                          />
+                        )}
+                        {contactPref === 'Email' && (
+                          <input
+                            type="email"
+                            value={citizenEmail}
+                            onChange={(e) => setCitizenEmail(e.target.value)}
+                            placeholder="Fictional demo email (e.g., citizen@demo.invalid)"
+                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                          />
+                        )}
+                      </div>
+                    )}
+
+                    <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-950 space-y-1.5">
+                      <div className="flex items-center gap-1.5 font-bold">
+                        <AlertTriangle className="h-4 w-4 text-amber-700" />
+                        Limits of Anonymity (
+                        <Link href="/privacy" className="underline">
+                          Full Privacy Page
+                        </Link>
+                        )
+                      </div>
+                      <p>
+                        • In Anonymous mode we store zero name/contact fields, but details in your description, photos, location, or timing may still identify you.
+                      </p>
+                      <p>
+                        • If you lose your Secret Tracking Key, we cannot recover it or identify your case.
+                      </p>
+                      <p>
+                        • Confidential identities may be accessed only by Admin with a logged investigation reason or legal requirement. False complaints may have consequences.
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {/* STEP 4: REVIEW & CONFIRM */}
+                {wizardStep === 4 && (
+                  <div className="space-y-4">
+                    <h3 className="text-sm font-bold text-slate-900">Review Before Submission</h3>
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-700 space-y-1.5">
+                      <div>
+                        <strong>Title:</strong> {title || `${serviceCategory} Report`}
+                      </div>
+                      <div>
+                        <strong>Category &amp; Dept:</strong> {serviceCategory} •{' '}
+                        {department || 'Auto-matched / General'}
+                      </div>
+                      <div>
+                        <strong>Incident Date &amp; Location:</strong> {incidentDate} •{' '}
+                        {locationDetail || 'Unspecified'}
+                      </div>
+                      <div>
+                        <strong>Confidentiality:</strong> {confidentiality} ({contactPref})
+                      </div>
+                      <div>
+                        <strong>Evidence Files:</strong> {evidenceFiles.length} file(s) attached
+                      </div>
+                      <div className="pt-1 text-slate-800">
+                        <strong>Description:</strong> {description}
+                      </div>
+                    </div>
+
+                    {/* Honeypot field hidden from human users */}
+                    <input
+                      type="text"
+                      name="website_url"
+                      tabIndex={-1}
+                      autoComplete="off"
+                      aria-hidden="true"
+                      value={honeypot}
+                      onChange={(e) => setHoneypot(e.target.value)}
+                      className="sr-only"
+                    />
+
+                    <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5 text-xs font-semibold text-indigo-950">
+                      <input
+                        type="checkbox"
+                        checked={confirmFictional}
+                        onChange={(e) => setConfirmFictional(e.target.checked)}
+                        className="mt-0.5 h-4 w-4 accent-indigo-600"
+                      />
+                      <span>
+                        I confirm this is fictional demo data. Do not submit real personal allegations, phone numbers, or IDs.
+                      </span>
+                    </label>
+                  </div>
+                )}
+
+                {/* Wizard Footer Navigation */}
+                <div className="flex items-center justify-between border-t border-slate-100 pt-4">
+                  <button
+                    type="button"
+                    disabled={wizardStep === 1}
+                    onClick={() => setWizardStep((p) => (p > 1 ? ((p - 1) as 1 | 2 | 3 | 4) : p))}
+                    className="inline-flex items-center gap-1 rounded-xl border border-slate-300 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                  >
+                    <ChevronLeft className="h-4 w-4" /> Back
+                  </button>
+
+                  {wizardStep < 4 ? (
+                    <button
+                      type="button"
+                      onClick={handleNextStep}
+                      className="inline-flex items-center gap-1 rounded-xl bg-indigo-600 px-5 py-2.5 text-xs font-bold text-white hover:bg-indigo-700"
+                    >
+                      Continue <ChevronRight className="h-4 w-4" />
+                    </button>
+                  ) : (
+                    <button
+                      type="submit"
+                      disabled={submitting || !confirmFictional}
+                      className="rounded-xl bg-emerald-600 px-6 py-2.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-40"
+                    >
+                      {submitting ? 'Submitting Securely...' : 'Submit Grievance'}
+                    </button>
+                  )}
+                </div>
+              </form>
+            )}
           </div>
-        ) : (
-          <div className="space-y-5">
+        )}
+
+        {/* TRACKING WITH SECRET KEY */}
+        {section === 'track' && (
+          <div className="mx-auto max-w-3xl space-y-5">
             <form
               onSubmit={handleTrackLookup}
-              className="flex flex-wrap items-center gap-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
+              className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-4"
             >
-              <div className="relative min-w-[220px] flex-1">
-                <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-                <input
-                  type="text"
-                  value={trackCode}
-                  onChange={(e) => setTrackCode(e.target.value)}
-                  placeholder="Enter Complaint Reference ID (e.g., CMP-1001)"
-                  className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm font-mono uppercase"
-                />
+              <div>
+                <h2 className="text-base font-extrabold text-slate-900">
+                  Private Complaint Tracking (ID + Secret Key)
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Protected by rate limiting (max 5 attempts/minute per IP). Incorrect keys never reveal whether an ID exists.
+                </p>
               </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="trk-id" className="block text-xs font-semibold text-slate-700">
+                    Complaint ID *
+                  </label>
+                  <input
+                    id="trk-id"
+                    type="text"
+                    required
+                    value={trackCode}
+                    onChange={(e) => setTrackCode(e.target.value)}
+                    placeholder="JD-2026-XXXXXX"
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm uppercase"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="trk-key" className="block text-xs font-semibold text-slate-700">
+                    12-Character Secret Tracking Key *
+                  </label>
+                  <input
+                    id="trk-key"
+                    type="text"
+                    required
+                    value={trackKey}
+                    onChange={(e) => setTrackKey(e.target.value)}
+                    placeholder="XXXX-XXXX-XXXX"
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm uppercase"
+                  />
+                </div>
+              </div>
+
               <button
                 type="submit"
                 disabled={trackingLoading}
-                className="rounded-lg bg-indigo-600 px-5 py-2 text-sm font-semibold text-white hover:bg-indigo-700"
+                className="rounded-xl bg-indigo-600 px-6 py-2.5 text-xs font-bold text-white hover:bg-indigo-700"
               >
-                {trackingLoading ? 'Searching...' : 'Track Status'}
+                {trackingLoading ? 'Verifying Key...' : 'Check Status & Messages'}
               </button>
             </form>
 
@@ -564,106 +1134,187 @@ export default function CitizenPortal({ onSwitchToOfficer }: Props) {
             )}
 
             {trackedComplaint && (
-              <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-4">
+              <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-5">
+                <div className="rounded-lg bg-slate-100 px-3 py-2 text-xs font-semibold text-slate-700">
+                  {DUE_PROCESS_CITIZEN_NOTICE}
+                </div>
+
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <div className="text-xs font-bold text-indigo-600">
-                      {trackedComplaint.complaint_code} • {trackedComplaint.project_code} — {trackedComplaint.project_title}
+                      {trackedComplaint.complaint_code} • {trackedComplaint.service_category}
                     </div>
-                    <h3 className="mt-1 text-lg font-bold text-slate-900">
-                      {trackedComplaint.issue_type}
-                      {trackedComplaint.aiClassification && (
-                        <span className="ml-2 rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-semibold text-indigo-700">
-                          AI: {trackedComplaint.aiClassification.aiCategory}
-                        </span>
-                      )}
+                    <h3 className="mt-0.5 text-lg font-extrabold text-slate-900">
+                      {trackedComplaint.title}
                     </h3>
+                    <div className="text-xs text-slate-500">
+                      Confirmed Category: <strong>{trackedComplaint.final_category || 'Pending staff review'}</strong>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     {trackedComplaint.isOverdue && (
-                      <span className="rounded-full bg-rose-100 px-3 py-1 text-xs font-bold text-rose-700">
-                        <Clock className="mr-1 inline h-3 w-3" />
-                        {trackedComplaint.escalationLevel}
+                      <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-3 py-1 text-xs font-bold text-rose-700">
+                        <Clock className="h-3 w-3" /> {trackedComplaint.escalationLevel}
                       </span>
                     )}
-                    <span className="rounded-full bg-slate-900 px-3 py-1 text-xs font-bold text-white">
+                    <span
+                      className={`rounded-full px-3 py-1 text-xs font-bold ${
+                        STATUS_BADGE_MAP[trackedComplaint.status] || 'bg-slate-900 text-white'
+                      }`}
+                    >
                       {trackedComplaint.status}
                     </span>
                   </div>
                 </div>
 
-                <p className="text-sm text-slate-700">{trackedComplaint.description}</p>
-
-                {/* Status Trail */}
-                <div className="grid grid-cols-5 gap-2 pt-2">
-                  {TRACKING_STEPS.map((step, i) => {
-                    const currentIdx = TRACKING_STEPS.indexOf(trackedComplaint.status);
-                    const reached = currentIdx >= i;
+                {/* Status Progress Bar */}
+                <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+                  {TIMELINE_STEPS.map((st, idx) => {
+                    const activeIdx = TIMELINE_STEPS.indexOf(trackedComplaint.status);
+                    const reached = activeIdx >= idx || trackedComplaint.status === 'Closed';
                     return (
-                      <div key={step} className="text-center">
-                        <div
-                          className={`h-2 rounded-full ${
-                            reached ? 'bg-indigo-600' : 'bg-slate-200'
-                          }`}
-                        />
-                        <div
-                          className={`mt-1 text-[11px] font-semibold ${
-                            reached ? 'text-indigo-700' : 'text-slate-400'
-                          }`}
-                        >
-                          {step}
-                        </div>
+                      <div key={st} className="text-center">
+                        <div className={`h-2 rounded-full ${reached ? 'bg-indigo-600' : 'bg-slate-200'}`} />
+                        <span className="mt-1 block text-[10px] font-bold text-slate-600">{st}</span>
                       </div>
                     );
                   })}
                 </div>
 
-                <div className="rounded-xl bg-slate-50 p-3.5 text-xs text-slate-700">
+                <div className="rounded-xl bg-slate-50 p-4 text-xs text-slate-700 space-y-1.5">
                   <div>
-                    <strong>Next Step:</strong> {trackedComplaint.nextStep}
+                    <strong>Next Steps &amp; Expected SLA:</strong> {trackedComplaint.nextStep}
                   </div>
-                  <div className="mt-1 text-slate-500">
-                    Reporter: {trackedComplaint.citizen_name}
-                    {trackedComplaint.assigned_inspector
-                      ? ` • Assigned Inspector: ${trackedComplaint.assigned_inspector}`
-                      : ''}
-                  </div>
+                  {trackedComplaint.office_response && (
+                    <div className="rounded bg-purple-50 p-2 text-purple-900">
+                      <strong>Concerned Office Response (Right of Reply):</strong>{' '}
+                      {trackedComplaint.office_response}
+                    </div>
+                  )}
+                  {trackedComplaint.outcome && (
+                    <div className="rounded bg-emerald-50 p-2 text-emerald-900">
+                      <strong>Outcome:</strong> {trackedComplaint.outcome} — {trackedComplaint.outcome_reason}
+                    </div>
+                  )}
                   {trackedComplaint.resolution_note && (
-                    <div className="mt-2 rounded bg-emerald-50 p-2 font-medium text-emerald-800">
-                      Official Update: {trackedComplaint.resolution_note}
+                    <div className="text-slate-700">
+                      <strong>Official Note:</strong> {trackedComplaint.resolution_note}
                     </div>
                   )}
                 </div>
+
+                {/* Anonymous Two-Way Follow-Up Messages */}
+                <div className="border-t border-slate-100 pt-4 space-y-3">
+                  <h4 className="text-xs font-bold uppercase text-slate-700">
+                    Two-Way Follow-Up Messages (Identity Protected)
+                  </h4>
+                  {(trackedComplaint.follow_ups || []).length === 0 ? (
+                    <p className="text-xs text-slate-500">No messages exchanged yet.</p>
+                  ) : (
+                    <div className="space-y-2">
+                      {(trackedComplaint.follow_ups || []).map((m) => (
+                        <div
+                          key={m.id}
+                          className={`rounded-xl p-3 text-xs ${
+                            m.senderRole === 'citizen'
+                              ? 'bg-indigo-50 text-indigo-950'
+                              : 'bg-slate-100 text-slate-900'
+                          }`}
+                        >
+                          <div className="font-bold">
+                            {m.senderName} • {new Date(m.created_at).toLocaleString()}
+                          </div>
+                          <p className="mt-1">{m.message}</p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <form onSubmit={handleCitizenReply} className="flex gap-2">
+                    <input
+                      type="text"
+                      value={replyText}
+                      onChange={(e) => setReplyText(e.target.value)}
+                      placeholder="Provide additional clarification or reply without exposing identity..."
+                      className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                    />
+                    <button
+                      type="submit"
+                      disabled={replySending}
+                      className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700"
+                    >
+                      <Send className="h-3.5 w-3.5" />
+                      Send Reply
+                    </button>
+                  </form>
+                </div>
               </div>
             )}
+          </div>
+        )}
 
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-              <h3 className="text-sm font-bold text-slate-900">
-                Recent Public Grievances (Protected Identities Masked)
-              </h3>
-              <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                {publicFeed.slice(0, 6).map((c) => (
+        {/* PUBLIC WORKS PROJECT EXPLORER (ANONYMIZED LINKED COUNT ONLY) */}
+        {section === 'projects' && (
+          <div className="grid gap-4 md:grid-cols-2">
+            {projects.map((p) => (
+              <div
+                key={p.id}
+                className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-3"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="font-mono text-xs font-bold text-indigo-600">
+                      {p.project_code} • {p.category}
+                    </div>
+                    <h3 className="text-base font-bold text-slate-900">{p.title}</h3>
+                    <div className="text-xs text-slate-500">
+                      {p.ward} • {p.officer_department}
+                    </div>
+                  </div>
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                      p.isFlagged ? 'bg-rose-100 text-rose-700' : 'bg-blue-50 text-blue-700'
+                    }`}
+                  >
+                    {p.isFlagged ? 'Signals Flagged' : p.status}
+                  </span>
+                </div>
+
+                <div className="flex justify-between text-xs text-slate-700">
+                  <span>
+                    Spend: <strong>{formatINR(p.spent_amount)}</strong> / {formatINR(p.approved_budget)} ({p.budgetUsedPercent}%)
+                  </span>
+                  <span>
+                    Physical Work: <strong>{p.progress_percent}%</strong>
+                  </span>
+                </div>
+
+                {p.redFlags[0] && (
+                  <div className="rounded-lg bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800">
+                    Review Signal: {p.redFlags[0].message}
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between border-t border-slate-100 pt-3 text-xs">
+                  <span className="font-semibold text-slate-600">
+                    Linked Grievances (Anonymized): {p.totalComplaintsCount}
+                  </span>
                   <button
-                    key={c.id}
                     type="button"
                     onClick={() => {
-                      setTrackCode(c.complaint_code);
-                      setTrackedComplaint(c);
+                      setProjectId(p.id);
+                      setDepartment(p.officer_department);
+                      setLocationDetail(p.ward);
+                      setAcknowledgement(null);
+                      setSection('submit');
                     }}
-                    className="rounded-xl border border-slate-200 p-3 text-left hover:border-indigo-300 hover:bg-indigo-50/30"
+                    className="rounded-lg bg-indigo-50 px-3 py-1.5 font-bold text-indigo-700 hover:bg-indigo-100"
                   >
-                    <div className="flex justify-between text-xs font-bold">
-                      <span className="text-indigo-600">{c.complaint_code}</span>
-                      <span className="text-slate-600">{c.status}</span>
-                    </div>
-                    <div className="mt-1 truncate text-xs font-semibold text-slate-900">
-                      {c.project_title}
-                    </div>
-                    <div className="mt-1 line-clamp-2 text-xs text-slate-600">{c.description}</div>
+                    Report on This Work
                   </button>
-                ))}
+                </div>
               </div>
-            </div>
+            ))}
           </div>
         )}
       </main>
