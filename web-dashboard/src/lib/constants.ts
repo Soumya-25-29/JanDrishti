@@ -48,7 +48,6 @@ export const NEUTRAL_OUTCOMES = [
 ] as const;
 
 export const USER_ROLES = [
-  { value: 'citizen', label: 'Citizen Reporter', requiresDepartment: false },
   { value: 'officer', label: 'Officer (Level 1 Review)', requiresDepartment: true },
   { value: 'supervisor', label: 'Supervisor (Level 2 Escalation)', requiresDepartment: true },
   { value: 'admin', label: 'Admin (Nodal Oversight)', requiresDepartment: true },

@@ -34,7 +34,6 @@ import type { AnalyticsResponse, Complaint, Project, UserProfile } from '@/types
 import ProjectDetailModal from '@/components/ProjectDetailModal';
 import CreateProjectModal from '@/components/CreateProjectModal';
 import ComplaintResolveModal from '@/components/ComplaintResolveModal';
-import CitizenPortal from '@/components/CitizenPortal';
 import AuthGateModal from '@/components/AuthGateModal';
 
 type StaffTab = 'overview' | 'complaints' | 'projects' | 'audit' | 'outbox';
@@ -45,9 +44,8 @@ const INACTIVITY_TIMEOUT_MS = 30 * 60 * 1000;
 export default function HomePage() {
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
   const [authChecking, setAuthChecking] = useState(true);
-  const [authOpen, setAuthOpen] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<StaffTab>('overview');
+  const [activeTab, setActiveTab] = useState<StaffTab>('complaints');
   const [analytics, setAnalytics] = useState<AnalyticsResponse | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [complaints, setComplaints] = useState<Complaint[]>([]);
@@ -228,21 +226,53 @@ export default function HomePage() {
     );
   }
 
-  // Unauthenticated or Citizen user sees the Citizen Landing / Guided Portal + Auth Modal
+  // Unauthenticated or non-staff users see strictly the Govt Officer Login & Register Portal
   if (!isStaff || !currentUser) {
     return (
-      <>
-        <CitizenPortal
-          currentUser={currentUser}
-          onOpenAuth={() => setAuthOpen(true)}
-          onLogout={() => handleLogout('User logged out')}
-        />
-        <AuthGateModal
-          open={authOpen}
-          onClose={() => setAuthOpen(false)}
-          onAuthenticated={(u) => setCurrentUser(u)}
-        />
-      </>
+      <div className="min-h-screen bg-slate-50">
+        <header className="border-b border-slate-200 bg-white">
+          <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-4 sm:px-6">
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-600 text-white">
+                <ShieldCheck className="h-5 w-5" />
+              </div>
+              <div>
+                <h1 className="text-lg font-extrabold text-slate-900">
+                  JanDrishti Government Officer Portal
+                </h1>
+                <p className="text-xs text-slate-500">
+                  Grievance Review, AI Triage, Evidence Verification &amp; Action Console
+                </p>
+              </div>
+            </div>
+            {currentUser && !isStaff && (
+              <button
+                type="button"
+                onClick={() => handleLogout('Signed out citizen session')}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                Sign Out ({currentUser.role})
+              </button>
+            )}
+          </div>
+        </header>
+
+        <main className="mx-auto flex max-w-5xl flex-col items-center justify-center px-4 py-12 sm:px-6">
+          {currentUser && !isStaff && (
+            <div className="mb-6 w-full max-w-md rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-900">
+              Signed in as &ldquo;{currentUser.role}&rdquo;. Citizens report and track problems on the JanDrishti Mobile App; this web console is strictly for Government Officers, Supervisors, Admins, and Auditors.
+            </div>
+          )}
+
+          <AuthGateModal
+            open
+            inline
+            onClose={() => {}}
+            onAuthenticated={(u) => setCurrentUser(u)}
+          />
+        </main>
+      </div>
     );
   }
 
@@ -342,8 +372,8 @@ export default function HomePage() {
         {/* Navigation Tabs */}
         <div className="mx-auto flex max-w-7xl flex-wrap gap-6 px-4 sm:px-6">
           {[
+            { id: 'complaints', label: `All Reported Problems (${complaints.length})` },
             { id: 'overview', label: 'Overview & Analytics' },
-            { id: 'complaints', label: `Grievance Queue (${complaints.length})` },
             { id: 'projects', label: `Public Projects (${projects.length})` },
             { id: 'audit', label: 'Audit Chain & Retention' },
             { id: 'outbox', label: 'Notification Outbox' },

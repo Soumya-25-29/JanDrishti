@@ -3,9 +3,9 @@ import Link from 'next/link';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'JanDrishti: Citizen Grievance & Corruption Reporting Platform',
+  title: 'JanDrishti Officer Portal: Grievance & Accountability Command',
   description:
-    'Submit corruption and grievance complaints, protect your identity, and track progress with your Complaint ID.',
+    'Authorized government officer portal for reviewing citizen complaints, inspecting AI triage and project context signals, verifying evidence, and tracking SLA resolution.',
 };
 
 export default function RootLayout({

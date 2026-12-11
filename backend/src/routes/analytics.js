@@ -82,16 +82,7 @@ router.get('/summary', requireStaffRole(STAFF_READ_ROLES), async (req, res, next
       amountThreshold: settings.amountThreshold,
     });
 
-    const visibleComplaints = allEnriched.filter((c) => {
-      if (doesStaffHaveConflict(c, req.user)) return false;
-      if (req.user.role === 'officer') {
-        if (c.escalatedOwnerLevel > 1 && c.assigned_inspector !== req.user.name) return false;
-        if (c.assigned_inspector && !c.assigned_inspector.toLowerCase().includes(req.user.name.toLowerCase())) {
-          return false;
-        }
-      }
-      return true;
-    });
+    const visibleComplaints = allEnriched.filter((c) => !doesStaffHaveConflict(c, req.user));
 
     const complaintsByProject = {};
     for (const c of allEnriched) {

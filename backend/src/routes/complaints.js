@@ -295,17 +295,8 @@ router.get('/', requireStaffRole(STAFF_READ_ROLES), async (req, res, next) => {
       amountThreshold: settings.amountThreshold,
     });
 
-    // Enforce conflict-of-interest recusal + role scope
-    enriched = enriched.filter((c) => {
-      if (doesStaffHaveConflict(c, req.user)) return false;
-      if (req.user.role === 'officer') {
-        if (c.escalatedOwnerLevel > 1 && c.assigned_inspector !== req.user.name) return false;
-        if (c.assigned_inspector && !c.assigned_inspector.toLowerCase().includes(req.user.name.toLowerCase())) {
-          return false;
-        }
-      }
-      return true;
-    });
+    // Enforce conflict-of-interest recusal while allowing non-recused officers full problem access
+    enriched = enriched.filter((c) => !doesStaffHaveConflict(c, req.user));
 
     if (status && status !== 'All') {
       enriched = enriched.filter((c) => c.status === status);

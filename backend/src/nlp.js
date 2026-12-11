@@ -494,7 +494,6 @@ function doesStaffHaveConflict(complaint, staffUser) {
   const userName = String(staffUser.name || '').trim().toLowerCase();
   const userDept = String(staffUser.department || '').trim().toLowerCase();
   const namedOfficial = String(complaint.named_official || '').trim().toLowerCase();
-  const deptInvolved = String(complaint.department_involved || '').trim().toLowerCase();
   const recusedActors = Array.isArray(complaint.recused_actors) ? complaint.recused_actors : [];
 
   if (recusedActors.includes(staffUser.id) || recusedActors.includes(staffUser.email)) {
@@ -504,10 +503,10 @@ function doesStaffHaveConflict(complaint, staffUser) {
     return true;
   }
   if (
+    namedOfficial &&
     staffUser.role === 'officer' &&
-    deptInvolved &&
     userDept &&
-    (deptInvolved.includes(userDept) || userDept.includes(deptInvolved))
+    (namedOfficial.includes(userDept) || userDept.includes(namedOfficial))
   ) {
     return true;
   }
