@@ -87,6 +87,8 @@ export interface RelatedComplaint {
   id: string;
   complaint_code: string;
   relationLabel: string;
+  sameLocation?: boolean;
+  gpsDistanceMeters?: number | null;
   text_score: number;
   meta_score: number;
   total_score: number;
@@ -96,6 +98,23 @@ export interface RelatedComplaint {
   descriptionPreview: string;
   reviewStatus: 'suggested' | 'confirmed' | 'related' | 'dismissed';
   reviewedBy: string | null;
+}
+
+export interface CredibilitySignal {
+  status: string;
+  label: string;
+  isSuspicious: boolean;
+  badgeTone: 'rose' | 'amber' | 'emerald' | 'neutral';
+}
+
+export interface LocationCluster {
+  locationLabel: string;
+  count: number;
+  duplicatePairsCount: number;
+  categories: string[];
+  complaintCodes: string[];
+  complaintIds: string[];
+  topReason: string;
 }
 
 export interface EvidenceItem {
@@ -175,6 +194,7 @@ export interface Complaint {
   overridden?: boolean;
   override_reason?: string | null;
   relatedComplaints: RelatedComplaint[];
+  credibilitySignal?: CredibilitySignal | null;
   priority: PriorityAssessment | null;
   recusalApplied?: boolean;
   recusalReason?: string | null;

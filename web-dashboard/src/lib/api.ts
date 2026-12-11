@@ -224,6 +224,7 @@ export const api = {
     status?: string;
     overdueOnly?: boolean;
     duplicatesOnly?: boolean;
+    suspiciousOnly?: boolean;
     aiCategory?: string;
     search?: string;
   }) => {
@@ -231,11 +232,33 @@ export const api = {
     if (params?.status && params.status !== 'All') qs.set('status', params.status);
     if (params?.overdueOnly) qs.set('overdueOnly', 'true');
     if (params?.duplicatesOnly) qs.set('duplicatesOnly', 'true');
+    if (params?.suspiciousOnly) qs.set('suspiciousOnly', 'true');
     if (params?.aiCategory && params.aiCategory !== 'All') qs.set('aiCategory', params.aiCategory);
     if (params?.search) qs.set('search', params.search);
     const query = qs.toString() ? `?${qs.toString()}` : '';
-    return request<{ complaints: import('@/types').Complaint[] }>(`/api/complaints${query}`);
+    return request<{
+      complaints: import('@/types').Complaint[];
+      locationClusters?: import('@/types').LocationCluster[];
+      categoryCounts?: Record<string, number>;
+    }>(`/api/complaints${query}`);
   },
+
+  runAiScan: () =>
+    request<{
+      totalAnalyzed: number;
+      categoryCounts: Record<string, number>;
+      locationClusters: import('@/types').LocationCluster[];
+      sameLocationDuplicatesCount: number;
+      suspiciousCount: number;
+      scannedAt: string;
+    }>('/api/complaints/ai-scan', { method: 'POST' }),
+
+  classifyText: (payload: { description: string; issue_type?: string }) =>
+    request<{ classification: import('@/types').AiClassification }>('/api/complaints/classify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
 
   aiReviewComplaint: (
     id: string,

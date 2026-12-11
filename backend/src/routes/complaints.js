@@ -16,6 +16,7 @@ const {
   PS02_CATEGORIES,
   classifyComplaintText,
   suggestServiceCategory,
+  buildLocationClusters,
   evaluateComplaintSlaAndNextStep,
   suggestRelatedProject,
   doesStaffHaveConflict,
@@ -180,6 +181,55 @@ router.post('/classify', requireStaffRole(STAFF_READ_ROLES), async (req, res, ne
   }
 });
 
+// POST /api/complaints/ai-scan (Staff triggers full AI categorization & same-location duplicate scan)
+router.post('/ai-scan', requireStaffRole(STAFF_READ_ROLES), async (req, res, next) => {
+  try {
+    const { complaints, projects, auditLogs, settings } = await loadComplaintContext();
+    const enriched = enrichComplaintsList(complaints, projects, auditLogs, {
+      viewerMode: 'staff',
+      slaClockOffsetDays: settings.slaClockOffsetDays,
+      amountThreshold: settings.amountThreshold,
+    }).filter((c) => !doesStaffHaveConflict(c, req.user));
+
+    const categoryCounts = {};
+    for (const c of enriched) {
+      const cat = c.final_category || c.aiClassification?.suggested_category || 'Needs Human Review';
+      categoryCounts[cat] = (categoryCounts[cat] || 0) + 1;
+    }
+
+    const locationClusters = buildLocationClusters(enriched);
+    const sameLocationDuplicatesCount = enriched.filter(
+      (c) => c.relatedComplaints && c.relatedComplaints.some((r) => r.sameLocation)
+    ).length;
+    const suspiciousCount = enriched.filter((c) => c.credibilitySignal?.isSuspicious).length;
+
+    await recordAuditLog({
+      entity_type: 'complaint',
+      entity_id: req.user.id,
+      action: 'AI_TRIAGE_SCAN_RUN',
+      actor: req.user.name,
+      actor_role: req.user.role,
+      details: {
+        totalAnalyzed: enriched.length,
+        clustersFound: locationClusters.length,
+        sameLocationDuplicatesCount,
+        suspiciousCount,
+      },
+    });
+
+    res.json({
+      totalAnalyzed: enriched.length,
+      categoryCounts,
+      locationClusters,
+      sameLocationDuplicatesCount,
+      suspiciousCount,
+      scannedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // POST /api/complaints/track (Rate-limited Complaint ID lookup; protects reporter PII & raw AI tags)
 router.post('/track', trackRateLimiter, async (req, res, next) => {
   try {
@@ -276,7 +326,7 @@ router.post('/:id/follow-up', attachUserIfPresent, trackRateLimiter, async (req,
   }
 });
 
-// GET /api/complaints (Staff-only queue with role scoping & conflict-of-interest recusal)
+// GET /api/complaints (Staff-only queue with AI categorization, location clusters, & conflict recusal)
 router.get('/', requireStaffRole(STAFF_READ_ROLES), async (req, res, next) => {
   try {
     const {
@@ -285,19 +335,25 @@ router.get('/', requireStaffRole(STAFF_READ_ROLES), async (req, res, next) => {
       aiCategory,
       overdueOnly,
       duplicatesOnly,
+      suspiciousOnly,
       search,
     } = req.query;
 
     const { complaints, projects, auditLogs, settings } = await loadComplaintContext();
-    let enriched = enrichComplaintsList(complaints, projects, auditLogs, {
+    const visibleAll = enrichComplaintsList(complaints, projects, auditLogs, {
       viewerMode: 'staff',
       slaClockOffsetDays: settings.slaClockOffsetDays,
       amountThreshold: settings.amountThreshold,
-    });
+    }).filter((c) => !doesStaffHaveConflict(c, req.user));
 
-    // Enforce conflict-of-interest recusal while allowing non-recused officers full problem access
-    enriched = enriched.filter((c) => !doesStaffHaveConflict(c, req.user));
+    const locationClusters = buildLocationClusters(visibleAll);
+    const categoryCounts = {};
+    for (const c of visibleAll) {
+      const cat = c.final_category || c.aiClassification?.suggested_category || 'Needs Human Review';
+      categoryCounts[cat] = (categoryCounts[cat] || 0) + 1;
+    }
 
+    let enriched = visibleAll;
     if (status && status !== 'All') {
       enriched = enriched.filter((c) => c.status === status);
     }
@@ -315,18 +371,22 @@ router.get('/', requireStaffRole(STAFF_READ_ROLES), async (req, res, next) => {
     if (duplicatesOnly === 'true') {
       enriched = enriched.filter((c) => c.relatedComplaints && c.relatedComplaints.length > 0);
     }
+    if (suspiciousOnly === 'true') {
+      enriched = enriched.filter((c) => c.credibilitySignal?.isSuspicious);
+    }
     if (search) {
       const q = String(search).toLowerCase().trim();
       enriched = enriched.filter(
         (c) =>
           c.complaint_code.toLowerCase().includes(q) ||
           (c.title || '').toLowerCase().includes(q) ||
+          (c.location_detail || '').toLowerCase().includes(q) ||
           (c.department_involved || '').toLowerCase().includes(q) ||
           c.description.toLowerCase().includes(q)
       );
     }
 
-    res.json({ complaints: enriched });
+    res.json({ complaints: enriched, locationClusters, categoryCounts });
   } catch (err) {
     next(err);
   }

@@ -131,7 +131,30 @@ export default function ComplaintResolveModal({
   if (!complaint) return null;
 
   const isAuditor = currentUser.role === 'auditor';
-  const ai = complaint.aiClassification;
+  const [liveAi, setLiveAi] = useState(complaint.aiClassification);
+  const ai = liveAi || complaint.aiClassification;
+
+  useEffect(() => {
+    setLiveAi(complaint?.aiClassification || null);
+  }, [complaint]);
+
+  const handleRerunAi = async () => {
+    setError(null);
+    setFeedback(null);
+    try {
+      const res = await api.classifyText({
+        description: complaint.description,
+        issue_type: complaint.service_category || complaint.issue_type,
+      });
+      setLiveAi(res.classification);
+      setOverrideCat(res.classification.suggested_category);
+      setFeedback(
+        `Live AI re-classified as "${res.classification.suggested_category}" (${Math.round(res.classification.confidence * 100)}%).`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'AI re-classification failed');
+    }
+  };
 
   const handleConfirmOrOverrideAi = async (isOverride: boolean) => {
     setError(null);
@@ -344,6 +367,22 @@ export default function ComplaintResolveModal({
               </div>
             )}
 
+            {complaint.credibilitySignal && (
+              <div
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold ${
+                  complaint.credibilitySignal.badgeTone === 'rose'
+                    ? 'bg-rose-50 text-rose-800 ring-1 ring-rose-200'
+                    : complaint.credibilitySignal.badgeTone === 'amber'
+                      ? 'bg-amber-50 text-amber-800 ring-1 ring-amber-200'
+                      : complaint.credibilitySignal.badgeTone === 'emerald'
+                        ? 'bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200'
+                        : 'bg-slate-100 text-slate-700'
+                }`}
+              >
+                {complaint.credibilitySignal.status}: {complaint.credibilitySignal.label}
+              </div>
+            )}
+
             {!isAuditor && (complaint.hasMaskedPii || complaint.confidentiality_mode === 'confidential') && !revealedData && (
               <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs">
                 <input
@@ -446,9 +485,18 @@ export default function ComplaintResolveModal({
                     </span>
                   )}
                 </div>
-                <span className="font-bold text-indigo-800">
-                  {Math.round(ai.confidence * 100)}% confidence
-                </span>
+                <div className="flex items-center gap-2">
+                  <span className="font-bold text-indigo-800">
+                    {Math.round(ai.confidence * 100)}% confidence
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleRerunAi}
+                    className="rounded border border-indigo-200 bg-white px-2 py-0.5 text-[11px] font-bold text-indigo-700 hover:bg-indigo-100"
+                  >
+                    Re-run AI
+                  </button>
+                </div>
               </div>
 
               <div className="h-2 w-full overflow-hidden rounded-full bg-indigo-100">

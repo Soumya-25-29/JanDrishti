@@ -305,6 +305,55 @@ function enrichComplaintsList(complaints = [], projects = [], auditLogs = [], op
         }
       : null;
 
+    const distanceMeters =
+      c.distance_from_site_meters !== null && c.distance_from_site_meters !== undefined
+        ? Number(c.distance_from_site_meters)
+        : null;
+    const sameLocDup = relatedComplaints.some((r) => r.sameLocation && r.total_score >= 0.65);
+    const sameLocCount = relatedComplaints.filter((r) => r.sameLocation).length;
+
+    let credibilitySignal = {
+      status: 'Standard Review',
+      label: 'Standard report queued for review',
+      isSuspicious: false,
+      badgeTone: 'neutral',
+    };
+    if (distanceMeters !== null && distanceMeters > 2000) {
+      credibilitySignal = {
+        status: 'Off-Site GPS Risk',
+        label: `Off-site GPS (${(distanceMeters / 1000).toFixed(1)} km from site) — check authenticity`,
+        isSuspicious: true,
+        badgeTone: 'rose',
+      };
+    } else if (sameLocDup) {
+      credibilitySignal = {
+        status: 'Same-Location Duplicate',
+        label: `Matches ${sameLocCount} same-location report(s) — link duplicate to prevent double counting`,
+        isSuspicious: true,
+        badgeTone: 'amber',
+      };
+    } else if (c.description.trim().length < 15 && c.evidence_items.length === 0) {
+      credibilitySignal = {
+        status: 'Low Detail / Verify',
+        label: 'Very brief text with no evidence attached — request clarification',
+        isSuspicious: true,
+        badgeTone: 'amber',
+      };
+    } else if (
+      (distanceMeters !== null && distanceMeters <= 1000) ||
+      c.evidence_items.length > 0
+    ) {
+      credibilitySignal = {
+        status: 'Verified Context',
+        label:
+          distanceMeters !== null && distanceMeters <= 1000
+            ? `GPS verified near site (${distanceMeters}m)${c.evidence_items.length ? ' + evidence' : ''}`
+            : 'Supporting evidence file attached',
+        isSuspicious: false,
+        badgeTone: 'emerald',
+      };
+    }
+
     const cleanRecord = {
       id: c.id,
       complaint_code: c.complaint_code,
@@ -349,6 +398,7 @@ function enrichComplaintsList(complaints = [], projects = [], auditLogs = [], op
       // IMPORTANT PS02 Rule 2.4: Citizens never see raw AI label or other citizens' complaints
       aiClassification: viewerMode === 'citizen_track' ? null : c.aiClassification,
       relatedComplaints: viewerMode === 'citizen_track' ? [] : relatedComplaints,
+      credibilitySignal: viewerMode === 'citizen_track' ? null : credibilitySignal,
       priority: viewerMode === 'citizen_track' ? null : priority,
       recusalApplied: c.recusalApplied,
       recusalReason: c.recusalReason,
