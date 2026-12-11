@@ -62,6 +62,7 @@ export interface Complaint {
   title?: string;
   citizen_name: string;
   issue_type: string;
+  service_category?: string;
   final_category?: string | null;
   description: string;
   photo_url: string | null;
@@ -76,6 +77,7 @@ export interface Complaint {
   resolution_photo_url: string | null;
   follow_ups?: FollowUpMessage[];
   created_at: string;
+  updated_at?: string;
   daysOpen?: number;
   isOverdue?: boolean;
   escalationLevel?: string;

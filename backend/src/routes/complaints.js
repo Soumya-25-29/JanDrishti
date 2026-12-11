@@ -16,6 +16,7 @@ const {
   PS02_CATEGORIES,
   classifyComplaintText,
   suggestServiceCategory,
+  extractAreaFromText,
   buildLocationClusters,
   evaluateComplaintSlaAndNextStep,
   suggestRelatedProject,
@@ -56,7 +57,7 @@ const submitRateLimiter = createRateLimiter({
 
 const trackRateLimiter = createRateLimiter({
   windowMs: 60000,
-  maxAttempts: 15,
+  maxAttempts: 60,
   message: 'Too many tracking attempts from this IP. Please wait a minute.',
 });
 
@@ -453,14 +454,15 @@ router.post('/', submitRateLimiter, createMultiUploadMiddleware(), async (req, r
     }
 
     const { projects, settings } = await loadComplaintContext();
-    let project = projects.find((p) => p.id === req.body.project_id);
-    if (!project) {
-      project =
-        suggestRelatedProject(
-          { text: `${title} ${description}`, department: departmentInvolved, location: locationDetail },
-          projects
-        ) || projects[0];
-    }
+    const explicitProject = projects.find((p) => p.id === req.body.project_id);
+    const matchedProject =
+      explicitProject ||
+      suggestRelatedProject(
+        { text: `${title} ${description}`, department: departmentInvolved, location: locationDetail },
+        projects
+      );
+    const hasMatchedProject = Boolean(matchedProject);
+    const project = matchedProject || projects[0];
     if (!project) {
       return res.status(404).json({ error: 'No baseline civic service record configured.' });
     }
@@ -482,7 +484,9 @@ router.post('/', submitRateLimiter, createMultiUploadMiddleware(), async (req, r
 
     const lat = req.body.latitude !== undefined && req.body.latitude !== '' ? Number(req.body.latitude) : null;
     const lng = req.body.longitude !== undefined && req.body.longitude !== '' ? Number(req.body.longitude) : null;
-    const distanceMeters = calculateDistanceMeters(lat, lng, project.latitude, project.longitude);
+    const distanceMeters = hasMatchedProject
+      ? calculateDistanceMeters(lat, lng, project.latitude, project.longitude)
+      : null;
     const now = new Date().toISOString();
 
     // Anonymous mode stores ZERO name/contact data
@@ -498,9 +502,16 @@ router.post('/', submitRateLimiter, createMultiUploadMiddleware(), async (req, r
 
     const serviceCategory =
       !rawServiceCat || rawServiceCat === 'Auto'
-        ? suggestServiceCategory(`${title} ${description}`, project.category || departmentInvolved)
+        ? suggestServiceCategory(`${title} ${description}`, hasMatchedProject ? project.category : departmentInvolved)
             .service_category
         : rawServiceCat;
+
+    const resolvedLocation =
+      locationDetail ||
+      extractAreaFromText(description) ||
+      (hasMatchedProject ? project.ward : 'Area not specified');
+    const resolvedDepartment =
+      departmentInvolved || (hasMatchedProject ? project.officer_department : serviceCategory);
 
     const aiClassification = classifyComplaintText(`${title} ${description}`, serviceCategory);
     const complaintCode = generateComplaintCode();
@@ -531,8 +542,8 @@ router.post('/', submitRateLimiter, createMultiUploadMiddleware(), async (req, r
       ps02_status: 'Acknowledged',
       title: title || `${serviceCategory} Report`,
       service_category: serviceCategory,
-      department_involved: departmentInvolved || project.officer_department,
-      location_detail: locationDetail || project.ward,
+      department_involved: resolvedDepartment,
+      location_detail: resolvedLocation,
       named_official: namedOfficial,
       amount_demanded: amountDemanded,
       incident_date: incidentDate,

@@ -253,21 +253,56 @@ function cosineSimilarity(vecA, vecB) {
 
 function normalizeLocLabel(val) {
   const s = String(val || '').toLowerCase().trim();
-  if (!s || s === 'unspecified ward' || s === 'unspecified' || s === 'general') return '';
+  if (
+    !s ||
+    s === 'unspecified ward' ||
+    s === 'unspecified' ||
+    s === 'general' ||
+    s === 'area not specified'
+  ) {
+    return '';
+  }
   return s;
+}
+
+function extractAreaFromText(text) {
+  const str = String(text || '');
+  const wardMatch = str.match(/\b(?:ward|sector|block|phase|zone)\s*[-#:]?\s*[a-z0-9]+\b/i);
+  if (wardMatch) return wardMatch[0].replace(/\s+/g, ' ').trim();
+
+  const placeMatch = str.match(/\b(?:in|at|near)\s+([A-Za-z][A-Za-z0-9\s-]{2,26})(?:[.,;]|$)/i);
+  if (placeMatch) {
+    const candidate = placeMatch[1]
+      .replace(/\b(the|a|an|area|road|street|office|school|hospital|station|today|yesterday)\b/gi, '')
+      .trim();
+    if (candidate.length >= 3) return candidate;
+  }
+  return '';
+}
+
+function shareLocationToken(locA, locB) {
+  if (!locA || !locB) return false;
+  if (locA.includes(locB) || locB.includes(locA)) return true;
+  const partsA = locA.split(/[^a-z0-9]+/).filter((w) => w.length >= 2 && w !== 'ward');
+  const partsB = new Set(locB.split(/[^a-z0-9]+/).filter((w) => w.length >= 2 && w !== 'ward'));
+  return partsA.some((p) => partsB.has(p));
 }
 
 /**
  * Computes Total = 0.6 * text_score + 0.4 * meta_score, including GPS proximity & ward matching.
- * Detects duplicates and same-location related complaints.
+ * Automatically marks same-issue problems from the same area/location (e.g. two Electricity reports
+ * from the same ward or GPS zone) as duplicates so officials can merge/reduce duplicate noise.
  */
 function findRelatedComplaints(target, allComplaints = [], projectMap = {}) {
   const targetTokens = new Set(tokenize(`${target.title || ''} ${target.description || ''}`));
   const targetVec = buildFeatureVector(`${target.title || ''} ${target.description || ''}`);
   const targetProject = projectMap[target.project_id];
   const targetDept = String(target.department_involved || targetProject?.officer_department || '').toLowerCase();
-  const targetWard = normalizeLocLabel(target.location_detail || targetProject?.ward || '');
+  const targetWard = normalizeLocLabel(
+    target.location_detail || extractAreaFromText(target.description) || ''
+  );
   const targetService = String(target.service_category || '').toLowerCase();
+  const targetAiCat = String(target.aiClassification?.suggested_category || '');
   const targetOfficial = String(target.named_official || '').toLowerCase().trim();
   const targetDateMs = new Date(target.incident_date || target.created_at || Date.now()).getTime();
 
@@ -292,8 +327,11 @@ function findRelatedComplaints(target, allComplaints = [], projectMap = {}) {
 
     const candProject = projectMap[cand.project_id];
     const candDept = String(cand.department_involved || candProject?.officer_department || '').toLowerCase();
-    const candWard = normalizeLocLabel(cand.location_detail || candProject?.ward || '');
+    const candWard = normalizeLocLabel(
+      cand.location_detail || extractAreaFromText(cand.description) || ''
+    );
     const candService = String(cand.service_category || '').toLowerCase();
+    const candAiCat = String(cand.aiClassification?.suggested_category || '');
     const candOfficial = String(cand.named_official || '').toLowerCase().trim();
     const candDateMs = new Date(cand.incident_date || cand.created_at || Date.now()).getTime();
     const daysApart = Math.abs(Math.round((targetDateMs - candDateMs) / 86400000));
@@ -309,20 +347,35 @@ function findRelatedComplaints(target, allComplaints = [], projectMap = {}) {
     let metaScore = 0;
     const reasons = [];
 
-    const sameProject = Boolean(target.project_id && cand.project_id === target.project_id);
-    const sameDept = Boolean(targetDept && candDept && (targetDept === candDept || sameProject));
+    const explicitlyLinkedProject = Boolean(
+      target.project_id &&
+        cand.project_id === target.project_id &&
+        targetWard &&
+        candWard &&
+        shareLocationToken(targetWard, candWard)
+    );
     const sameService = Boolean(targetService && candService && targetService === candService);
-    const sameWard = Boolean(targetWard && candWard && (targetWard.includes(candWard) || candWard.includes(targetWard)));
-    const sameLocation = Boolean(sameProject || sameWard || sameGpsArea);
+    const sameDept = Boolean(targetDept && candDept && targetDept === candDept);
+    const sameAiProblem = Boolean(
+      targetAiCat &&
+        candAiCat &&
+        targetAiCat !== 'Needs Human Review' &&
+        targetAiCat === candAiCat
+    );
+    const sameProblem = sameService || sameDept || (sameAiProblem && textScore >= 0.2);
 
-    if (sameDept || sameService) {
-      metaScore += 0.3;
-      reasons.push(sameProject ? 'Same project/office' : 'Same office/service');
+    const sameWard = shareLocationToken(targetWard, candWard);
+    const sameLocation = Boolean(explicitlyLinkedProject || sameWard || sameGpsArea);
+    const sameProblemSameArea = sameLocation && sameProblem && daysApart <= 30;
+
+    if (sameProblem) {
+      metaScore += 0.35;
+      reasons.push(`Same issue (${cand.service_category || cand.department_involved || candAiCat})`);
     }
     if (sameLocation) {
       metaScore += 0.35;
       if (sameGpsArea) reasons.push(`Within ${gpsDistanceMeters}m GPS`);
-      else if (sameWard) reasons.push(`Same location (${cand.location_detail || candProject?.ward})`);
+      else if (sameWard) reasons.push(`Same area (${cand.location_detail || candWard})`);
     }
     if (daysApart <= 30) {
       metaScore += 0.2;
@@ -338,21 +391,24 @@ function findRelatedComplaints(target, allComplaints = [], projectMap = {}) {
     const textPct = Math.round(textScore * 100);
     if (textPct >= 15) reasons.push(`${textPct}% text similarity`);
 
-    const sameGpsTight = gpsDistanceMeters !== null && gpsDistanceMeters <= 500 && (sameDept || sameService);
+    const sameGpsTight = gpsDistanceMeters !== null && gpsDistanceMeters <= 500 && sameProblem;
     const qualifies =
+      sameProblemSameArea ||
       totalScore >= 0.48 ||
       (textScore >= 0.35 && metaScore >= 0.35) ||
       sameGpsTight;
 
     if (qualifies) {
       const isStrongDup =
-        totalScore >= 0.75 || (sameLocation && (textScore >= 0.45 || sameGpsTight));
+        sameProblemSameArea ||
+        totalScore >= 0.72 ||
+        (sameLocation && (textScore >= 0.4 || sameGpsTight));
       const relationLabel = isStrongDup
         ? sameLocation
-          ? 'Possible duplicate (Same location)'
+          ? 'Duplicate (Same Problem & Location)'
           : 'Possible duplicate'
         : sameLocation
-          ? 'Possibly related (Same location)'
+          ? 'Related (Same location)'
           : 'Possibly related';
 
       matches.push({
@@ -364,7 +420,7 @@ function findRelatedComplaints(target, allComplaints = [], projectMap = {}) {
         text_score: Number(textScore.toFixed(2)),
         meta_score: Number(metaScore.toFixed(2)),
         total_score: totalScore,
-        similarityPercent: Math.round(totalScore * 100),
+        similarityPercent: Math.max(Math.round(totalScore * 100), sameProblemSameArea ? 78 : 0),
         reason: reasons.join(' · '),
         status: cand.ps02_status || cand.status,
         descriptionPreview: String(cand.description || '').slice(0, 90),
@@ -376,21 +432,22 @@ function findRelatedComplaints(target, allComplaints = [], projectMap = {}) {
 }
 
 /**
- * Groups multiple complaints originating from the same location / project / GPS zone
- * so officers can spot duplicate or clustered issues at a glance.
+ * Groups multiple complaints originating from the same area / issue category / GPS zone
+ * so officers can spot and mark duplicate problems at a glance.
  */
 function buildLocationClusters(enrichedComplaints = []) {
   const byLocation = new Map();
 
   for (const c of enrichedComplaints) {
-    const rawLoc = String(c.location_detail || c.project_ward || '').trim();
-    const normLoc = normalizeLocLabel(rawLoc);
-    const groupKey = normLoc || (c.project_code ? `proj:${c.project_code}` : '');
-    if (!groupKey) continue;
+    const rawLoc = String(c.location_detail || '').trim();
+    const normLoc = normalizeLocLabel(rawLoc) || normalizeLocLabel(extractAreaFromText(c.description));
+    if (!normLoc) continue;
 
+    const svc = String(c.service_category || '').trim();
+    const groupKey = `${normLoc}::${svc.toLowerCase()}`;
     if (!byLocation.has(groupKey)) {
       byLocation.set(groupKey, {
-        locationLabel: rawLoc || c.project_title || c.project_code,
+        locationLabel: svc ? `${rawLoc || normLoc} · ${svc}` : rawLoc || normLoc,
         items: [],
       });
     }
@@ -413,7 +470,7 @@ function buildLocationClusters(enrichedComplaints = []) {
     );
     const sampleReason =
       group.items.find((i) => i.relatedComplaints?.[0]?.reason)?.relatedComplaints?.[0]?.reason ||
-      `${group.items.length} reports linked to ${group.locationLabel}`;
+      `${group.items.length} similar reports from ${group.locationLabel}`;
 
     clusters.push({
       locationLabel: group.locationLabel,
@@ -714,6 +771,7 @@ module.exports = {
   SLA_TARGETS,
   classifyComplaintText,
   suggestServiceCategory,
+  extractAreaFromText,
   findRelatedComplaints,
   buildLocationClusters,
   evaluateComplaintSlaAndNextStep,

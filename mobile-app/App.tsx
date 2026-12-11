@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Image,
   Modal,
   RefreshControl,
   ScrollView,
@@ -21,6 +22,14 @@ import QrScannerModal from './src/components/QrScannerModal';
 import ReportModal from './src/components/ReportModal';
 
 const CATEGORIES = ['All', 'Roads', 'Schools', 'Hospitals', 'Drinking Water', 'Drainage'];
+const TRACK_STAGES = [
+  'Acknowledged',
+  'Under Review',
+  'Assigned',
+  'Response Requested',
+  'Action in Progress',
+  'Resolved',
+];
 
 export default function App() {
   const [tab, setTab] = useState<'projects' | 'complaints'>('projects');
@@ -43,10 +52,16 @@ export default function App() {
 
   // Complaint ID tracker state
   const [trackCode, setTrackCode] = useState('');
+  const [recentCodes, setRecentCodes] = useState<string[]>([]);
   const [tracking, setTracking] = useState(false);
+  const [trackRefreshing, setTrackRefreshing] = useState(false);
   const [trackedComplaint, setTrackedComplaint] = useState<Complaint | null>(null);
   const [replyText, setReplyText] = useState('');
   const [replying, setReplying] = useState(false);
+
+  const registerSubmittedCode = (code: string) => {
+    setRecentCodes((prev) => [code, ...prev.filter((c) => c !== code)].slice(0, 5));
+  };
 
   const handleOpenByCode = async (rawCode?: string) => {
     const code = (rawCode ?? search).trim();
@@ -86,26 +101,45 @@ export default function App() {
     loadData();
   }, [loadData]);
 
-  const handleTrackByCode = async (overrideCode?: string) => {
-    const code = (overrideCode ?? trackCode).trim();
-    if (!code) {
-      Alert.alert('Missing Complaint ID', 'Enter your Complaint ID (e.g., JD-2026-XXXXXX).');
-      return;
-    }
-    setTracking(true);
-    try {
-      const res = await mobileApi.trackComplaintByCode(code);
-      setTrackedComplaint(res.complaint);
-    } catch (err) {
-      setTrackedComplaint(null);
-      Alert.alert(
-        'Not Found',
-        err instanceof Error ? err.message : 'No complaint found for that ID.'
-      );
-    } finally {
-      setTracking(false);
-    }
-  };
+  const handleTrackByCode = useCallback(
+    async (overrideCode?: string, silent = false) => {
+      const code = (overrideCode ?? trackCode).trim();
+      if (!code) {
+        if (!silent) {
+          Alert.alert('Missing Complaint ID', 'Enter your Complaint ID (e.g., JD-2026-XXXXXX).');
+        }
+        return;
+      }
+      if (!silent) setTracking(true);
+      try {
+        const res = await mobileApi.trackComplaintByCode(code);
+        setTrackedComplaint(res.complaint);
+        registerSubmittedCode(res.complaint.complaint_code);
+      } catch (err) {
+        if (!silent) {
+          setTrackedComplaint(null);
+          Alert.alert(
+            'Not Found',
+            err instanceof Error ? err.message : 'No complaint found for that ID.'
+          );
+        }
+      } finally {
+        setTracking(false);
+        setTrackRefreshing(false);
+      }
+    },
+    [trackCode]
+  );
+
+  // Live auto-refresh tracked complaint every 12s while citizen views Track Status
+  useEffect(() => {
+    if (tab !== 'complaints' || !trackedComplaint?.complaint_code) return undefined;
+    handleTrackByCode(trackedComplaint.complaint_code, true);
+    const id = setInterval(() => {
+      handleTrackByCode(trackedComplaint.complaint_code, true);
+    }, 12000);
+    return () => clearInterval(id);
+  }, [tab, trackedComplaint?.complaint_code, handleTrackByCode]);
 
   const handleSendReply = async () => {
     if (!trackedComplaint || !replyText.trim()) return;
@@ -135,6 +169,7 @@ export default function App() {
           onGlobalRefresh={(receipt) => {
             loadData();
             if (receipt) {
+              registerSubmittedCode(receipt.complaint_code);
               setTrackCode(receipt.complaint_code);
               setSelectedProjectId(null);
               setTab('complaints');
@@ -352,10 +387,23 @@ export default function App() {
             )}
           </ScrollView>
         ) : (
-          <ScrollView contentContainerStyle={styles.scroll}>
-            <Text style={styles.feedHeading}>Track Complaint Status</Text>
+          <ScrollView
+            contentContainerStyle={styles.scroll}
+            refreshControl={
+              <RefreshControl
+                refreshing={trackRefreshing}
+                onRefresh={() => {
+                  if (trackedComplaint?.complaint_code || trackCode.trim()) {
+                    setTrackRefreshing(true);
+                    handleTrackByCode(trackedComplaint?.complaint_code || trackCode.trim(), true);
+                  }
+                }}
+              />
+            }
+          >
+            <Text style={styles.feedHeading}>Track Complaint Progress</Text>
             <Text style={styles.trackSub}>
-              Enter your Complaint ID (for example JD-2026-XXXXXX) to check status updates and message officers.
+              Live updates from government officers sync here automatically. Enter your Complaint ID (e.g., JD-2026-XXXXXX) or tap a recent ID.
             </Text>
 
             <View style={styles.card}>
@@ -367,50 +415,121 @@ export default function App() {
                 onChangeText={setTrackCode}
                 autoCapitalize="characters"
               />
+              {recentCodes.length > 0 && (
+                <View style={styles.recentChipsRow}>
+                  {recentCodes.map((code) => (
+                    <TouchableOpacity
+                      key={code}
+                      style={styles.recentChip}
+                      onPress={() => {
+                        setTrackCode(code);
+                        handleTrackByCode(code);
+                      }}
+                    >
+                      <Text style={styles.recentChipText}>{code}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              )}
               <TouchableOpacity
                 style={[styles.trackBtnFull, tracking && { opacity: 0.6 }]}
                 onPress={() => handleTrackByCode()}
                 disabled={tracking}
               >
                 <Text style={styles.trackBtnText}>
-                  {tracking ? 'Checking Status...' : 'Track Status'}
+                  {tracking ? 'Checking Status...' : 'Track Progress'}
                 </Text>
               </TouchableOpacity>
             </View>
 
             {trackedComplaint && (
               <View style={styles.card}>
-                <Text style={styles.dueProcessBanner}>
-                  Your complaint will be reviewed. A complaint is not a finding of wrongdoing.
-                </Text>
                 <View style={styles.cardTop}>
                   <Text style={[styles.cardCode, { color: '#4F46E5' }]}>
                     {trackedComplaint.complaint_code}
                   </Text>
-                  <Text style={styles.complaintStatus}>{trackedComplaint.status}</Text>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <Text style={styles.complaintStatus}>{trackedComplaint.status}</Text>
+                    <TouchableOpacity
+                      onPress={() => handleTrackByCode(trackedComplaint.complaint_code, false)}
+                      style={styles.refreshMiniBtn}
+                    >
+                      <Ionicons name="refresh" size={14} color="#4F46E5" />
+                    </TouchableOpacity>
+                  </View>
                 </View>
                 <Text style={styles.cardTitle}>{trackedComplaint.title}</Text>
                 <Text style={styles.cardMeta}>
-                  Confirmed Category: {trackedComplaint.final_category || 'Pending staff review'}
+                  Service: {trackedComplaint.service_category || trackedComplaint.issue_type}
+                  {trackedComplaint.final_category
+                    ? ` • Category: ${trackedComplaint.final_category}`
+                    : ' • Pending officer review'}
                 </Text>
+                {trackedComplaint.assigned_inspector ? (
+                  <Text style={styles.assignedLine}>
+                    Assigned Official: {trackedComplaint.assigned_inspector}
+                  </Text>
+                ) : null}
+
+                {/* Visual Progress Timeline */}
+                <View style={styles.timelineWrap}>
+                  {TRACK_STAGES.map((st, idx) => {
+                    const activeIdx = TRACK_STAGES.indexOf(trackedComplaint.status);
+                    const reached = activeIdx >= idx || trackedComplaint.status === 'Closed';
+                    return (
+                      <View key={st} style={styles.timelineCol}>
+                        <View
+                          style={[
+                            styles.timelineBar,
+                            { backgroundColor: reached ? '#4F46E5' : '#E2E8F0' },
+                          ]}
+                        />
+                        <Text
+                          style={[
+                            styles.timelineText,
+                            reached && { color: '#312E81', fontWeight: '800' },
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {st.replace('Response Requested', 'Reply').replace('Action in Progress', 'Action')}
+                        </Text>
+                      </View>
+                    );
+                  })}
+                </View>
+
                 {trackedComplaint.isOverdue && (
                   <Text style={styles.overduePill}>{trackedComplaint.escalationLevel}</Text>
                 )}
                 <Text style={styles.nextStepBox}>Next Step: {trackedComplaint.nextStep}</Text>
 
-                {trackedComplaint.office_response && (
+                {trackedComplaint.resolution_note ? (
+                  <Text style={styles.actionNoteBox}>
+                    Govt Officer Update: {trackedComplaint.resolution_note}
+                  </Text>
+                ) : null}
+
+                {trackedComplaint.office_response ? (
                   <Text style={styles.officeBox}>
                     Office Reply: {trackedComplaint.office_response}
                   </Text>
-                )}
-                {trackedComplaint.outcome && (
+                ) : null}
+
+                {trackedComplaint.outcome ? (
                   <Text style={styles.resolutionBox}>
-                    Outcome: {trackedComplaint.outcome} — {trackedComplaint.outcome_reason}
+                    Final Outcome: {trackedComplaint.outcome} — {trackedComplaint.outcome_reason}
                   </Text>
-                )}
+                ) : null}
+
+                {trackedComplaint.resolution_photo_url ? (
+                  <Image
+                    source={{ uri: trackedComplaint.resolution_photo_url }}
+                    style={styles.proofImg}
+                  />
+                ) : null}
 
                 <View style={styles.replyWrap}>
-                  <Text style={styles.inputLabel}>Two-Way Reply (Identity Protected)</Text>
+                  <Text style={styles.inputLabel}>Messages with Reviewing Officer</Text>
                   {(trackedComplaint.follow_ups || []).map((m) => (
                     <Text key={m.id} style={styles.followItem}>
                       <Text style={{ fontWeight: '800' }}>{m.senderName}: </Text>
@@ -519,6 +638,7 @@ export default function App() {
           onSubmitted={(receipt) => {
             loadData();
             if (receipt) {
+              registerSubmittedCode(receipt.complaint_code);
               setTrackCode(receipt.complaint_code);
               setTab('complaints');
               handleTrackByCode(receipt.complaint_code);
@@ -775,6 +895,36 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
   },
+  recentChipsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 },
+  recentChip: {
+    backgroundColor: '#EEF2FF',
+    borderWidth: 1,
+    borderColor: '#C7D2FE',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 12,
+  },
+  recentChipText: { fontSize: 11, fontWeight: '800', color: '#4338CA' },
+  refreshMiniBtn: {
+    padding: 5,
+    borderRadius: 8,
+    backgroundColor: '#EEF2FF',
+  },
+  assignedLine: { fontSize: 12, fontWeight: '700', color: '#0F172A', marginTop: 4 },
+  timelineWrap: { flexDirection: 'row', gap: 4, marginTop: 12, marginBottom: 4 },
+  timelineCol: { flex: 1, alignItems: 'center', gap: 3 },
+  timelineBar: { width: '100%', height: 6, borderRadius: 4 },
+  timelineText: { fontSize: 9, color: '#64748B', fontWeight: '600' },
+  actionNoteBox: {
+    marginTop: 8,
+    backgroundColor: '#EFF6FF',
+    color: '#1E3A8A',
+    padding: 9,
+    borderRadius: 8,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  proofImg: { width: '100%', height: 160, borderRadius: 10, marginTop: 10 },
   replyWrap: { marginTop: 12, paddingTop: 10, borderTopWidth: 1, borderTopColor: '#F1F5F9', gap: 6 },
   followItem: { fontSize: 12, color: '#334155', backgroundColor: '#F8FAFC', padding: 8, borderRadius: 8 },
   replyBtn: { backgroundColor: '#4F46E5', paddingHorizontal: 14, paddingVertical: 11, borderRadius: 10 },
