@@ -1,6 +1,5 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { DEMO_BANNER_TEXT } from '@/lib/constants';
 import './globals.css';
 
 export const metadata: Metadata = {
@@ -17,12 +16,6 @@ export default function RootLayout({
   return (
     <html lang="en">
       <body className="antialiased flex min-h-screen flex-col bg-slate-50 text-slate-900">
-        <div
-          role="banner"
-          className="border-b border-amber-200 bg-amber-50 px-4 py-1.5 text-center text-xs font-semibold text-amber-900"
-        >
-          {DEMO_BANNER_TEXT}
-        </div>
         <div className="flex-1">{children}</div>
         <footer className="border-t border-slate-200 bg-white py-4 text-center text-xs text-slate-500">
           <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 sm:px-6">
