@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -25,8 +25,45 @@ const SERVICE_CATEGORIES = [
   'Education',
   'Health',
   'Land & Revenue',
+  'Police & Law Enforcement',
   'Other',
 ];
+
+const LOCAL_HINTS: Array<{ category: string; words: string[] }> = [
+  { category: 'Police & Law Enforcement', words: ['police', 'fir', 'thana', 'constable', 'traffic', 'challan', 'passport'] },
+  { category: 'Land & Revenue', words: ['land', 'patta', 'mutation', 'tehsil', 'registry', 'revenue', 'plot', 'caste', 'income certificate'] },
+  { category: 'Electricity', words: ['electricity', 'power', 'transformer', 'voltage', 'meter', 'outage', 'blackout', 'streetlight', 'wire'] },
+  { category: 'Water & Sanitation', words: ['water', 'pipeline', 'pipe', 'tank', 'tap', 'borewell', 'sewage', 'drain', 'drainage', 'sanitation', 'toilet', 'leak'] },
+  { category: 'Health', words: ['hospital', 'clinic', 'doctor', 'medicine', 'phc', 'ambulance', 'nurse', 'medical', 'health', 'patient'] },
+  { category: 'Education', words: ['school', 'college', 'teacher', 'classroom', 'scholarship', 'student', 'textbook'] },
+  { category: 'Municipal & Urban Services', words: ['garbage', 'waste', 'municipal', 'corporation', 'sweeping', 'birth', 'death'] },
+  { category: 'Public Works & Roads', words: ['road', 'highway', 'asphalt', 'bitumen', 'footpath', 'pothole', 'culvert', 'bridge', 'pwd', 'construction'] },
+];
+
+const PROJECT_DEFAULT_CAT: Record<string, string> = {
+  Roads: 'Public Works & Roads',
+  Schools: 'Education',
+  Hospitals: 'Health',
+  'Drinking Water': 'Water & Sanitation',
+  Drainage: 'Water & Sanitation',
+};
+
+function detectLocalCategory(text: string): string | null {
+  const lower = text.toLowerCase();
+  let best: string | null = null;
+  let maxHits = 0;
+  for (const h of LOCAL_HINTS) {
+    let hits = 0;
+    for (const w of h.words) {
+      if (lower.includes(w)) hits += 1;
+    }
+    if (hits > maxHits) {
+      maxHits = hits;
+      best = h.category;
+    }
+  }
+  return best;
+}
 
 const PRIVACY_OPTIONS: Array<{ id: 'anonymous' | 'confidential' | 'identified'; label: string }> = [
   { id: 'anonymous', label: 'Anonymous' },
@@ -46,16 +83,20 @@ interface Props {
   visible: boolean;
   project: Project | null;
   onClose: () => void;
-  onSubmitted: (receipt?: { complaint_code: string; tracking_key: string }) => void;
+  onSubmitted: (receipt?: { complaint_code: string }) => void;
 }
 
 export default function ReportModal({ visible, project, onClose, onSubmitted }: Props) {
+  const defaultCat = project ? PROJECT_DEFAULT_CAT[project.category] || 'Public Works & Roads' : 'Public Works & Roads';
   const [title, setTitle] = useState('');
-  const [serviceCategory, setServiceCategory] = useState('Public Works & Roads');
+  const [serviceCategory, setServiceCategory] = useState(defaultCat);
+  const [manualCategoryLock, setManualCategoryLock] = useState(false);
+  const [aiDetectedCat, setAiDetectedCat] = useState<string | null>(null);
   const [incidentDate, setIncidentDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [description, setDescription] = useState('');
   const [namedOfficial, setNamedOfficial] = useState('');
   const [amountDemanded, setAmountDemanded] = useState('');
+  const [showOptional, setShowOptional] = useState(false);
   const [confidentialityMode, setConfidentialityMode] = useState<
     'anonymous' | 'confidential' | 'identified'
   >('anonymous');
@@ -66,22 +107,54 @@ export default function ReportModal({ visible, project, onClose, onSubmitted }: 
   const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [locating, setLocating] = useState(false);
   const [piiWarnings, setPiiWarnings] = useState<Array<{ type: string; count: number }>>([]);
-  const [confirmFictional, setConfirmFictional] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   if (!project) return null;
 
-  const handlePiiCheck = async () => {
-    if (!description.trim()) return;
+  const runPrecheck = async (textVal?: string) => {
+    const val = (textVal ?? description).trim();
+    if (!val) return;
     try {
       const res = await mobileApi.precheckComplaint({
-        description: description.trim(),
+        description: val,
         department: project.officer_department,
         location: project.ward,
       });
       setPiiWarnings(res.piiDetected);
+      if (
+        !manualCategoryLock &&
+        res.suggestedServiceCategory?.auto_detected &&
+        res.suggestedServiceCategory.service_category
+      ) {
+        const picked = SERVICE_CATEGORIES.includes(res.suggestedServiceCategory.service_category)
+          ? res.suggestedServiceCategory.service_category
+          : 'Other';
+        setServiceCategory(picked);
+        setAiDetectedCat(picked);
+      }
     } catch {
-      // Optional check
+      // Optional server check; local detection already runs
+    }
+  };
+
+  const handleDescriptionChange = (text: string) => {
+    setDescription(text);
+    if (!manualCategoryLock) {
+      const localCat = detectLocalCategory(text);
+      if (localCat) {
+        setServiceCategory(localCat);
+        setAiDetectedCat(localCat);
+      } else if (!text.trim()) {
+        setAiDetectedCat(null);
+      }
+    }
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    if (text.trim().length >= 4) {
+      debounceRef.current = setTimeout(() => {
+        runPrecheck(text);
+      }, 450);
     }
   };
 
@@ -127,15 +200,8 @@ export default function ReportModal({ visible, project, onClose, onSubmitted }: 
   };
 
   const handleSubmit = async () => {
-    if (description.trim().length < 30) {
-      Alert.alert(
-        'More detail needed',
-        'Please write at least 30 characters describing the issue (fictional demo text).'
-      );
-      return;
-    }
-    if (!confirmFictional) {
-      Alert.alert('Confirmation required', 'Please confirm this submission uses fictional demo data only.');
+    if (!description.trim()) {
+      Alert.alert('Missing details', 'Please describe the incident you observed.');
       return;
     }
 
@@ -161,16 +227,17 @@ export default function ReportModal({ visible, project, onClose, onSubmitted }: 
       });
       const ack = res.acknowledgement;
       Alert.alert(
-        'Complaint Acknowledged — Save Your Key',
-        `Complaint ID: ${ack.complaint_code}\nSecret Key: ${ack.tracking_key}\n(Save this key — it cannot be recovered!)\n\nNext Step: ${ack.nextStep}\n\n${ack.dueProcessNotice}`
+        'Complaint Acknowledged',
+        `Complaint ID: ${ack.complaint_code}\n\nNext Step: ${ack.nextStep}\n\n${ack.dueProcessNotice}`
       );
       setTitle('');
       setDescription('');
       setPhotoUri(null);
       setCoords(null);
       setPiiWarnings([]);
-      setConfirmFictional(false);
-      onSubmitted({ complaint_code: ack.complaint_code, tracking_key: ack.tracking_key });
+      setAiDetectedCat(null);
+      setManualCategoryLock(false);
+      onSubmitted({ complaint_code: ack.complaint_code });
       onClose();
     } catch (err) {
       Alert.alert('Submission failed', err instanceof Error ? err.message : 'Please try again.');
@@ -186,7 +253,7 @@ export default function ReportModal({ visible, project, onClose, onSubmitted }: 
           <View style={{ flex: 1 }}>
             <Text style={styles.eyebrow}>{project.project_code}</Text>
             <Text style={styles.headerTitle} numberOfLines={1}>
-              Submit Grievance (Fictional Demo)
+              Submit Grievance
             </Text>
           </View>
           <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
@@ -195,29 +262,37 @@ export default function ReportModal({ visible, project, onClose, onSubmitted }: 
         </View>
 
         <ScrollView contentContainerStyle={styles.body}>
-          <Text style={styles.demoNotice}>
-            Demo prototype: use fictional data only. Never enter real names, phone numbers, or allegations.
-          </Text>
           <Text style={styles.projectBanner}>{project.title}</Text>
 
-          <Text style={styles.label}>Title (Optional)</Text>
-          <TextInput
-            style={styles.input}
-            placeholder="E.g., Road resurfacing delay / irregular demand"
-            value={title}
-            onChangeText={setTitle}
-          />
-
-          <Text style={styles.label}>Incident Description * (Min 30 chars: {description.trim().length}/30)</Text>
+          <Text style={styles.label}>Incident Description *</Text>
           <TextInput
             style={[styles.input, styles.textArea]}
             multiline
             numberOfLines={4}
-            placeholder="Describe what happened clearly (fictional demo example)..."
+            placeholder="Describe what happened (AI auto-selects category)..."
             value={description}
-            onChangeText={setDescription}
-            onBlur={handlePiiCheck}
+            onChangeText={handleDescriptionChange}
+            onBlur={() => runPrecheck()}
           />
+
+          {aiDetectedCat && (
+            <View style={styles.aiPillRow}>
+              <Ionicons name="sparkles" size={14} color="#4338CA" />
+              <Text style={styles.aiPillText}>
+                AI Auto-Selected: {aiDetectedCat}
+              </Text>
+              {manualCategoryLock && (
+                <TouchableOpacity
+                  onPress={() => {
+                    setManualCategoryLock(false);
+                    setServiceCategory(aiDetectedCat);
+                  }}
+                >
+                  <Text style={styles.aiResetLink}>Use AI Pick</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+          )}
 
           {piiWarnings.length > 0 && confidentialityMode !== 'identified' && (
             <View style={styles.piiBox}>
@@ -241,7 +316,10 @@ export default function ReportModal({ visible, project, onClose, onSubmitted }: 
             {SERVICE_CATEGORIES.map((type) => (
               <TouchableOpacity
                 key={type}
-                onPress={() => setServiceCategory(type)}
+                onPress={() => {
+                  setManualCategoryLock(true);
+                  setServiceCategory(type);
+                }}
                 style={[styles.chip, serviceCategory === type && styles.chipActive]}
               >
                 <Text style={[styles.chipText, serviceCategory === type && styles.chipTextActive]}>
@@ -251,32 +329,7 @@ export default function ReportModal({ visible, project, onClose, onSubmitted }: 
             ))}
           </View>
 
-          <Text style={styles.label}>Incident Date (YYYY-MM-DD, not future)</Text>
-          <TextInput
-            style={styles.input}
-            value={incidentDate}
-            onChangeText={setIncidentDate}
-            placeholder="2026-12-11"
-          />
-
-          <Text style={styles.label}>Optional Named Official / Amount Demanded (₹)</Text>
-          <View style={styles.rowGap}>
-            <TextInput
-              style={[styles.input, { flex: 1 }]}
-              placeholder="Official (fictional)"
-              value={namedOfficial}
-              onChangeText={setNamedOfficial}
-            />
-            <TextInput
-              style={[styles.input, { width: 110 }]}
-              keyboardType="numeric"
-              placeholder="Amount ₹"
-              value={amountDemanded}
-              onChangeText={setAmountDemanded}
-            />
-          </View>
-
-          <Text style={styles.label}>Evidence Image (JPG / PNG, max 5 MB)</Text>
+          <Text style={styles.label}>Evidence Image (Optional)</Text>
           <View style={styles.rowGap}>
             <TouchableOpacity style={styles.actionBtn} onPress={() => handlePickPhoto(true)}>
               <Ionicons name="camera" size={18} color="#4F46E5" />
@@ -310,7 +363,7 @@ export default function ReportModal({ visible, project, onClose, onSubmitted }: 
             </Text>
           </TouchableOpacity>
 
-          <Text style={styles.label}>Confidentiality Level</Text>
+          <Text style={styles.label}>Privacy Preference</Text>
           <View style={styles.chipsWrap}>
             {PRIVACY_OPTIONS.map((opt) => (
               <TouchableOpacity
@@ -333,21 +386,21 @@ export default function ReportModal({ visible, project, onClose, onSubmitted }: 
             ))}
           </View>
           <Text style={styles.privacyNotice}>
-            Limits of Anonymity: Anonymous mode stores no identity details, but text, photos, or timing could still identify you. Losing your Tracking Key makes recovery impossible.
+            Anonymous mode stores no personal details, though specifics in text or photos could still identify you.
           </Text>
 
           {confidentialityMode !== 'anonymous' && (
             <>
-              <Text style={styles.label}>Fictional Name &amp; Contact (Hidden if Confidential)</Text>
+              <Text style={styles.label}>Your Name &amp; Contact (Optional)</Text>
               <TextInput
                 style={styles.input}
-                placeholder="Demo Citizen Name"
+                placeholder="Your Name"
                 value={citizenName}
                 onChangeText={setCitizenName}
               />
               <TextInput
                 style={[styles.input, { marginTop: 8 }]}
-                placeholder="Demo Phone / Email (Optional)"
+                placeholder="Phone / Email (Optional)"
                 value={citizenPhone}
                 onChangeText={(v) => {
                   setCitizenPhone(v);
@@ -358,18 +411,52 @@ export default function ReportModal({ visible, project, onClose, onSubmitted }: 
           )}
 
           <TouchableOpacity
-            style={[styles.confirmRow, confirmFictional && styles.confirmRowActive]}
-            onPress={() => setConfirmFictional(!confirmFictional)}
+            style={styles.optionalToggle}
+            onPress={() => setShowOptional(!showOptional)}
           >
             <Ionicons
-              name={confirmFictional ? 'checkbox' : 'square-outline'}
-              size={20}
-              color={confirmFictional ? '#4338CA' : '#64748B'}
+              name={showOptional ? 'chevron-up' : 'chevron-down'}
+              size={16}
+              color="#4338CA"
             />
-            <Text style={styles.confirmText}>
-              I confirm this submission uses fictional demo data only.
+            <Text style={styles.optionalToggleText}>
+              {showOptional
+                ? 'Hide Optional Details'
+                : 'Optional Details (Title, Date, Official, Amount)'}
             </Text>
           </TouchableOpacity>
+
+          {showOptional && (
+            <View style={styles.optionalBox}>
+              <TextInput
+                style={styles.input}
+                placeholder="Short Title (optional)"
+                value={title}
+                onChangeText={setTitle}
+              />
+              <TextInput
+                style={[styles.input, { marginTop: 8 }]}
+                value={incidentDate}
+                onChangeText={setIncidentDate}
+                placeholder="Incident Date (YYYY-MM-DD)"
+              />
+              <View style={[styles.rowGap, { marginTop: 8 }]}>
+                <TextInput
+                  style={[styles.input, { flex: 1 }]}
+                  placeholder="Named Official (optional)"
+                  value={namedOfficial}
+                  onChangeText={setNamedOfficial}
+                />
+                <TextInput
+                  style={[styles.input, { width: 110 }]}
+                  keyboardType="numeric"
+                  placeholder="Amount ₹"
+                  value={amountDemanded}
+                  onChangeText={setAmountDemanded}
+                />
+              </View>
+            </View>
+          )}
 
           <TouchableOpacity
             style={[styles.submitBtn, submitting && { opacity: 0.6 }]}
@@ -379,7 +466,7 @@ export default function ReportModal({ visible, project, onClose, onSubmitted }: 
             {submitting ? (
               <ActivityIndicator color="#fff" />
             ) : (
-              <Text style={styles.submitBtnText}>Submit &amp; Generate Tracking Key</Text>
+              <Text style={styles.submitBtnText}>Submit Report</Text>
             )}
           </TouchableOpacity>
         </ScrollView>
@@ -404,17 +491,6 @@ const styles = StyleSheet.create({
   headerTitle: { fontSize: 17, fontWeight: '800', color: '#0F172A' },
   closeBtn: { padding: 6 },
   body: { padding: 16, paddingBottom: 40 },
-  demoNotice: {
-    backgroundColor: '#FFFBEB',
-    borderWidth: 1,
-    borderColor: '#FDE68A',
-    color: '#92400E',
-    padding: 10,
-    borderRadius: 10,
-    fontSize: 11,
-    fontWeight: '700',
-    marginBottom: 10,
-  },
   projectBanner: {
     backgroundColor: '#EEF2FF',
     color: '#3730A3',
@@ -449,6 +525,20 @@ const styles = StyleSheet.create({
     color: '#0F172A',
   },
   textArea: { minHeight: 96, textAlignVertical: 'top' },
+  aiPillRow: {
+    marginTop: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#EEF2FF',
+    borderWidth: 1,
+    borderColor: '#C7D2FE',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+  },
+  aiPillText: { flex: 1, fontSize: 11, fontWeight: '700', color: '#312E81' },
+  aiResetLink: { fontSize: 11, fontWeight: '800', color: '#4F46E5', textDecorationLine: 'underline' },
   piiBox: {
     marginTop: 8,
     backgroundColor: '#FFF1F2',
@@ -496,19 +586,14 @@ const styles = StyleSheet.create({
   },
   gpsBtnText: { fontSize: 13, fontWeight: '700', color: '#047857' },
   privacyNotice: { fontSize: 11, color: '#64748B', marginTop: 6, lineHeight: 16 },
-  confirmRow: {
+  optionalToggle: {
     marginTop: 14,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    padding: 12,
-    borderRadius: 10,
-    backgroundColor: '#F1F5F9',
-    borderWidth: 1,
-    borderColor: '#CBD5E1',
+    gap: 6,
   },
-  confirmRowActive: { backgroundColor: '#EEF2FF', borderColor: '#C7D2FE' },
-  confirmText: { flex: 1, fontSize: 12, fontWeight: '700', color: '#1E293B' },
+  optionalToggleText: { fontSize: 12, fontWeight: '700', color: '#4338CA' },
+  optionalBox: { marginTop: 8 },
   submitBtn: {
     marginTop: 18,
     backgroundColor: '#4F46E5',

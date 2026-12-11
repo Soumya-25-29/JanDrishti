@@ -55,6 +55,11 @@ export const mobileApi = {
   }) =>
     req<{
       piiDetected: Array<{ type: string; count: number }>;
+      suggestedServiceCategory: {
+        service_category: string;
+        auto_detected: boolean;
+        matched_keywords: string[];
+      };
       suggestedProject: {
         id: string;
         project_code: string;
@@ -68,20 +73,20 @@ export const mobileApi = {
       body: JSON.stringify(payload),
     }),
 
-  trackComplaintWithKey: (complaint_code: string, tracking_key: string) =>
+  trackComplaintByCode: (complaint_code: string) =>
     req<{ complaint: Complaint }>('/api/complaints/track', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ complaint_code, tracking_key }),
+      body: JSON.stringify({ complaint_code }),
     }),
 
-  sendFollowUp: (id: string, message: string, tracking_key: string) =>
+  sendFollowUp: (id: string, message: string, complaint_code: string) =>
     req<{ followUp: { id: string; senderRole: string; senderName: string; message: string; created_at: string } }>(
       `/api/complaints/${id}/follow-up`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message, tracking_key }),
+        body: JSON.stringify({ message, complaint_code }),
       }
     ),
 
@@ -150,7 +155,7 @@ export const mobileApi = {
       acknowledgement: {
         complaintId: string;
         complaint_code: string;
-        tracking_key: string;
+        service_category?: string;
         status: string;
         submittedAt: string;
         nextStep: string;

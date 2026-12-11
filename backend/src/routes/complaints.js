@@ -15,6 +15,7 @@ const { calculateDistanceMeters } = require('../redFlags');
 const {
   PS02_CATEGORIES,
   classifyComplaintText,
+  suggestServiceCategory,
   evaluateComplaintSlaAndNextStep,
   suggestRelatedProject,
   doesStaffHaveConflict,
@@ -27,9 +28,6 @@ const {
 const {
   verifyFileMagicBytes,
   generateComplaintCode,
-  generateTrackingKey,
-  hashTrackingKey,
-  verifyTrackingKey,
   detectPiiPatterns,
   sanitizeText,
   createRateLimiter,
@@ -51,14 +49,14 @@ const STAFF_READ_ROLES = ['officer', 'supervisor', 'admin', 'auditor'];
 
 const submitRateLimiter = createRateLimiter({
   windowMs: 60000,
-  maxAttempts: 10,
+  maxAttempts: 15,
   message: 'Submission rate limit reached. Please wait a minute.',
 });
 
 const trackRateLimiter = createRateLimiter({
   windowMs: 60000,
-  maxAttempts: 5,
-  message: 'Too many tracking attempts from this IP. Temporarily locked for safety.',
+  maxAttempts: 15,
+  message: 'Too many tracking attempts from this IP. Please wait a minute.',
 });
 
 function createMultiUploadMiddleware() {
@@ -138,16 +136,21 @@ async function loadComplaintContext() {
   };
 }
 
-// POST /api/complaints/precheck (Citizen helper: PII safety check + project suggestion, NO AI category or other complaints exposed)
+// POST /api/complaints/precheck (Citizen helper: AI service-category auto-assign + PII check + project suggestion)
 router.post('/precheck', async (req, res, next) => {
   try {
     const { description = '', department = '', location = '' } = req.body || {};
     const { projects } = await loadComplaintContext();
     const piiFindings = detectPiiPatterns(description);
     const suggestedProject = suggestRelatedProject({ text: description, department, location }, projects);
+    const suggestedServiceCategory = suggestServiceCategory(
+      description,
+      suggestedProject?.category || department
+    );
 
     res.json({
       piiDetected: piiFindings,
+      suggestedServiceCategory,
       suggestedProject: suggestedProject
         ? {
             id: suggestedProject.id,
@@ -177,14 +180,13 @@ router.post('/classify', requireStaffRole(STAFF_READ_ROLES), async (req, res, ne
   }
 });
 
-// POST /api/complaints/track (Rate-limited 5/min/IP ID + Tracking Key lookup; never leaks existence)
+// POST /api/complaints/track (Rate-limited Complaint ID lookup; protects reporter PII & raw AI tags)
 router.post('/track', trackRateLimiter, async (req, res, next) => {
   try {
     const complaintCode = sanitizeText(req.body?.complaint_code || '', 40);
-    const trackingKey = String(req.body?.tracking_key || '').trim();
 
-    if (!complaintCode || !trackingKey) {
-      return res.status(400).json({ error: 'Both Complaint ID and Tracking Key are required.' });
+    if (!complaintCode) {
+      return res.status(400).json({ error: 'Please enter your Complaint ID (e.g., JD-2026-XXXXXX).' });
     }
 
     const { complaints, projects, auditLogs, settings } = await loadComplaintContext();
@@ -192,26 +194,16 @@ router.post('/track', trackRateLimiter, async (req, res, next) => {
       (c) => c.complaint_code.toLowerCase() === complaintCode.toLowerCase()
     );
 
-    let keyHash = null;
-    let keySalt = null;
-    if (rawFound) {
-      const submitLog = auditLogs.find(
-        (l) => l.entity_id === rawFound.id && l.action === 'COMPLAINT_SUBMITTED'
-      );
-      keyHash = submitLog?.details?.tracking_key_hash;
-      keySalt = submitLog?.details?.tracking_key_salt;
-    }
-
-    if (!rawFound || !keyHash || !verifyTrackingKey(trackingKey, keyHash, keySalt)) {
+    if (!rawFound) {
       await recordAuditLog({
         entity_type: 'complaint',
-        entity_id: rawFound?.id || crypto.randomUUID(),
+        entity_id: crypto.randomUUID(),
         action: 'TRACK_LOOKUP_FAILED',
         actor: 'Public Track Client',
         actor_role: 'public',
         details: { attempted_code: complaintCode },
       });
-      return res.status(401).json({ error: 'Invalid complaint ID or tracking key.' });
+      return res.status(404).json({ error: `No complaint found for ID "${complaintCode}".` });
     }
 
     const enriched = enrichComplaintsList([rawFound], projects, auditLogs, {
@@ -226,18 +218,18 @@ router.post('/track', trackRateLimiter, async (req, res, next) => {
   }
 });
 
-// POST /api/complaints/:id/follow-up (Citizen reply via Tracking Key OR Staff follow-up)
+// POST /api/complaints/:id/follow-up (Citizen reply via Complaint ID OR Staff follow-up)
 router.post('/:id/follow-up', attachUserIfPresent, trackRateLimiter, async (req, res, next) => {
   try {
     const { id } = req.params;
     const message = sanitizeText(req.body?.message, 1500);
-    const trackingKey = String(req.body?.tracking_key || '').trim();
+    const submittedCode = sanitizeText(req.body?.complaint_code || '', 40);
 
-    if (message.length < 3) {
-      return res.status(400).json({ error: 'Reply message must be at least 3 characters.' });
+    if (!message) {
+      return res.status(400).json({ error: 'Please write a message before sending.' });
     }
 
-    const { complaints, auditLogs } = await loadComplaintContext();
+    const { complaints } = await loadComplaintContext();
     const found = complaints.find((c) => c.id === id || c.complaint_code === id);
     if (!found) {
       return res.status(404).json({ error: 'Complaint not found.' });
@@ -250,15 +242,11 @@ router.post('/:id/follow-up', attachUserIfPresent, trackRateLimiter, async (req,
     if (isStaff) {
       senderRole = req.user.role;
       actorName = req.user.name;
-    } else {
-      const submitLog = auditLogs.find(
-        (l) => l.entity_id === found.id && l.action === 'COMPLAINT_SUBMITTED'
-      );
-      const keyHash = submitLog?.details?.tracking_key_hash;
-      const keySalt = submitLog?.details?.tracking_key_salt;
-      if (!verifyTrackingKey(trackingKey, keyHash, keySalt)) {
-        return res.status(401).json({ error: 'Valid tracking key or staff login required to reply.' });
-      }
+    } else if (
+      !submittedCode ||
+      found.complaint_code.toLowerCase() !== submittedCode.toLowerCase()
+    ) {
+      return res.status(401).json({ error: 'Matching Complaint ID or staff login required to reply.' });
     }
 
     const entry = await recordAuditLog({
@@ -363,7 +351,7 @@ router.post('/', submitRateLimiter, createMultiUploadMiddleware(), async (req, r
 
     const title = sanitizeText(req.body.title || '', 160);
     const description = sanitizeText(req.body.description || '', 4000);
-    const serviceCategory = sanitizeText(req.body.service_category || req.body.issue_type || 'Other', 80);
+    const rawServiceCat = sanitizeText(req.body.service_category || req.body.issue_type || '', 80);
     const departmentInvolved = sanitizeText(req.body.department_involved || '', 120);
     const incidentDate = sanitizeText(req.body.incident_date || new Date().toISOString().slice(0, 10), 20);
     const locationDetail = sanitizeText(req.body.location_detail || '', 180);
@@ -378,9 +366,9 @@ router.post('/', submitRateLimiter, createMultiUploadMiddleware(), async (req, r
         : 'anonymous';
     const contactPreference = sanitizeText(req.body.contact_preference || 'Portal Only', 40);
 
-    if (description.length < 30) {
+    if (!description) {
       return res.status(400).json({
-        error: 'Incident description must be at least 30 characters so staff can review meaningfully.',
+        error: 'Please enter an incident description.',
       });
     }
 
@@ -457,9 +445,13 @@ router.post('/', submitRateLimiter, createMultiUploadMiddleware(), async (req, r
       storedPhone = sanitizeText(req.body.citizen_phone, 30) || null;
     }
 
+    const serviceCategory =
+      !rawServiceCat || rawServiceCat === 'Auto'
+        ? suggestServiceCategory(`${title} ${description}`, project.category || departmentInvolved)
+            .service_category
+        : rawServiceCat;
+
     const aiClassification = classifyComplaintText(`${title} ${description}`, serviceCategory);
-    const rawTrackingKey = generateTrackingKey();
-    const { hash: trackingKeyHash, salt: trackingKeySalt } = hashTrackingKey(rawTrackingKey);
     const complaintCode = generateComplaintCode();
 
     const complaint = {
@@ -495,8 +487,6 @@ router.post('/', submitRateLimiter, createMultiUploadMiddleware(), async (req, r
       incident_date: incidentDate,
       contact_preference: confidentialityMode === 'anonymous' ? 'Portal Only' : contactPreference,
       confidentiality_mode: confidentialityMode,
-      tracking_key_hash: trackingKeyHash,
-      tracking_key_salt: trackingKeySalt,
       evidence_items: evidenceItems,
       ai_classification: aiClassification,
       recusal_applied: Boolean(namedOfficial),
@@ -542,12 +532,12 @@ router.post('/', submitRateLimiter, createMultiUploadMiddleware(), async (req, r
       { slaClockOffsetDays: settings.slaClockOffsetDays }
     );
 
-    // Citizen acknowledgement MUST NOT reveal AI prediction or other people's complaints (PS02 Rules 2.4 & 2.5)
+    // Citizen acknowledgement MUST NOT reveal AI suspicion tags or other people's complaints
     res.status(201).json({
       acknowledgement: {
         complaintId: savedRecord.id,
         complaint_code: complaintCode,
-        tracking_key: rawTrackingKey,
+        service_category: serviceCategory,
         status: 'Acknowledged',
         submittedAt: savedRecord.created_at,
         nextStep: sla.nextStep,

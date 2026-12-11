@@ -170,6 +170,11 @@ export const api = {
   precheckComplaint: (payload: { description: string; department?: string; location?: string }) =>
     request<{
       piiDetected: Array<{ type: string; count: number }>;
+      suggestedServiceCategory: {
+        service_category: string;
+        auto_detected: boolean;
+        matched_keywords: string[];
+      };
       suggestedProject: {
         id: string;
         project_code: string;
@@ -188,7 +193,7 @@ export const api = {
       acknowledgement: {
         complaintId: string;
         complaint_code: string;
-        tracking_key: string;
+        service_category?: string;
         status: string;
         submittedAt: string;
         nextStep: string;
@@ -201,14 +206,14 @@ export const api = {
       body: formData,
     }),
 
-  trackComplaintWithKey: (complaint_code: string, tracking_key: string) =>
+  trackComplaintByCode: (complaint_code: string) =>
     request<{ complaint: import('@/types').Complaint }>('/api/complaints/track', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ complaint_code, tracking_key }),
+      body: JSON.stringify({ complaint_code }),
     }),
 
-  sendFollowUp: (id: string, payload: { message: string; tracking_key?: string }) =>
+  sendFollowUp: (id: string, payload: { message: string; complaint_code?: string }) =>
     request<{ followUp: import('@/types').FollowUpMessage }>(`/api/complaints/${id}/follow-up`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

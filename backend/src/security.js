@@ -171,7 +171,7 @@ function createRateLimiter({ windowMs = 60000, maxAttempts = 5, message = 'Too m
 
   return (req, res, next) => {
     const now = Date.now();
-    const key = `${req.baseUrl || ''}:${getClientIp(req)}`;
+    const key = `${req.baseUrl || ''}${req.route?.path || ''}:${getClientIp(req)}`;
     const record = hits.get(key) || { count: 0, resetAt: now + windowMs };
 
     if (now > record.resetAt) {

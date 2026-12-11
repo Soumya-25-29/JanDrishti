@@ -39,9 +39,8 @@ export default function App() {
   const [qrOpen, setQrOpen] = useState(false);
   const [lookingUpCode, setLookingUpCode] = useState(false);
 
-  // Private ID + Secret Tracking Key state
+  // Complaint ID tracker state
   const [trackCode, setTrackCode] = useState('');
-  const [trackKey, setTrackKey] = useState('');
   const [tracking, setTracking] = useState(false);
   const [trackedComplaint, setTrackedComplaint] = useState<Complaint | null>(null);
   const [replyText, setReplyText] = useState('');
@@ -85,20 +84,21 @@ export default function App() {
     loadData();
   }, [loadData]);
 
-  const handleTrackByKey = async () => {
-    if (!trackCode.trim() || !trackKey.trim()) {
-      Alert.alert('Missing Fields', 'Enter both Complaint ID and your 12-character Secret Key.');
+  const handleTrackByCode = async (overrideCode?: string) => {
+    const code = (overrideCode ?? trackCode).trim();
+    if (!code) {
+      Alert.alert('Missing Complaint ID', 'Enter your Complaint ID (e.g., JD-2026-XXXXXX).');
       return;
     }
     setTracking(true);
     try {
-      const res = await mobileApi.trackComplaintWithKey(trackCode.trim(), trackKey.trim());
+      const res = await mobileApi.trackComplaintByCode(code);
       setTrackedComplaint(res.complaint);
     } catch (err) {
       setTrackedComplaint(null);
       Alert.alert(
-        'Tracking Failed',
-        err instanceof Error ? err.message : 'Invalid Complaint ID or Tracking Key.'
+        'Not Found',
+        err instanceof Error ? err.message : 'No complaint found for that ID.'
       );
     } finally {
       setTracking(false);
@@ -106,12 +106,16 @@ export default function App() {
   };
 
   const handleSendReply = async () => {
-    if (!trackedComplaint || replyText.trim().length < 3) return;
+    if (!trackedComplaint || !replyText.trim()) return;
     setReplying(true);
     try {
-      await mobileApi.sendFollowUp(trackedComplaint.id, replyText.trim(), trackKey.trim());
+      await mobileApi.sendFollowUp(
+        trackedComplaint.id,
+        replyText.trim(),
+        trackedComplaint.complaint_code
+      );
       setReplyText('');
-      await handleTrackByKey();
+      await handleTrackByCode(trackedComplaint.complaint_code);
     } catch (err) {
       Alert.alert('Reply failed', err instanceof Error ? err.message : 'Unable to send reply');
     } finally {
@@ -130,9 +134,9 @@ export default function App() {
             loadData();
             if (receipt) {
               setTrackCode(receipt.complaint_code);
-              setTrackKey(receipt.tracking_key);
               setSelectedProjectId(null);
               setTab('complaints');
+              handleTrackByCode(receipt.complaint_code);
             }
           }}
         />
@@ -144,12 +148,6 @@ export default function App() {
     <SafeAreaProvider>
       <SafeAreaView style={styles.safe} edges={['top']}>
         <StatusBar style="dark" />
-
-        <View style={styles.demoStrip}>
-          <Text style={styles.demoStripText}>
-            Demo prototype: fictional data only — do not enter real personal details.
-          </Text>
-        </View>
 
         {/* Header */}
         <View style={styles.header}>
@@ -334,9 +332,9 @@ export default function App() {
           </ScrollView>
         ) : (
           <ScrollView contentContainerStyle={styles.scroll}>
-            <Text style={styles.feedHeading}>Private Grievance Tracker (ID + Secret Key)</Text>
+            <Text style={styles.feedHeading}>Track Complaint Status</Text>
             <Text style={styles.trackSub}>
-              For citizen privacy, individual cases are accessible only with your Complaint ID and 12-character Secret Key.
+              Enter your Complaint ID (for example JD-2026-XXXXXX) to check status updates and message officers.
             </Text>
 
             <View style={styles.card}>
@@ -348,21 +346,13 @@ export default function App() {
                 onChangeText={setTrackCode}
                 autoCapitalize="characters"
               />
-              <Text style={styles.inputLabel}>Secret Tracking Key</Text>
-              <TextInput
-                style={styles.trackInput}
-                placeholder="XXXX-XXXX-XXXX"
-                value={trackKey}
-                onChangeText={setTrackKey}
-                autoCapitalize="characters"
-              />
               <TouchableOpacity
                 style={[styles.trackBtnFull, tracking && { opacity: 0.6 }]}
-                onPress={handleTrackByKey}
+                onPress={() => handleTrackByCode()}
                 disabled={tracking}
               >
                 <Text style={styles.trackBtnText}>
-                  {tracking ? 'Verifying Key...' : 'Verify Key & Track Status'}
+                  {tracking ? 'Checking Status...' : 'Track Status'}
                 </Text>
               </TouchableOpacity>
             </View>
@@ -441,14 +431,14 @@ export default function App() {
           </TouchableOpacity>
           <TouchableOpacity style={styles.navItem} onPress={() => setTab('complaints')}>
             <Ionicons
-              name={tab === 'complaints' ? 'key' : 'key-outline'}
+              name={tab === 'complaints' ? 'search' : 'search-outline'}
               size={22}
               color={tab === 'complaints' ? '#047857' : '#64748B'}
             />
             <Text
               style={[styles.navText, tab === 'complaints' && { color: '#047857', fontWeight: '800' }]}
             >
-              Track with Key
+              Track Status
             </Text>
           </TouchableOpacity>
         </View>

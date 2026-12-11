@@ -37,7 +37,7 @@ export default function PrivacyPage() {
               • We do not ask for or store your name or contact details in <strong>Anonymous</strong> mode. However, specific details in your description, attached photos/documents, location, timing, or writing style could still reveal who you are.
             </li>
             <li>
-              • If you lose your 12-character <strong>Tracking Key</strong>, we cannot recover it or identify you because only a salted cryptographic hash is stored.
+              • Save your unique non-sequential <strong>Complaint ID</strong> (<code className="font-mono">JD-2026-XXXXXX</code>) after submitting—in Anonymous mode we store no name or phone number to look it up later.
             </li>
             <li>
               • In <strong>Confidential</strong> mode, your identity is withheld from regular officers and may only be revealed by an authorized Admin when legally required or operationally necessary for investigation—and every reveal requires a typed reason logged in the audit chain.
@@ -66,19 +66,19 @@ export default function PrivacyPage() {
               <tbody className="divide-y divide-slate-100 text-slate-700">
                 <tr>
                   <td className="px-4 py-3 font-bold">Anonymous</td>
-                  <td className="px-4 py-3">Cannot see complaints without ID + Key</td>
+                  <td className="px-4 py-3">Requires exact random Complaint ID</td>
                   <td className="px-4 py-3">Incident &amp; evidence (no name/contact stored)</td>
                   <td className="px-4 py-3">No identity exists; Auditor is read-only</td>
                 </tr>
                 <tr>
                   <td className="px-4 py-3 font-bold">Confidential</td>
-                  <td className="px-4 py-3">Cannot see complaints without ID + Key</td>
+                  <td className="px-4 py-3">Requires exact random Complaint ID</td>
                   <td className="px-4 py-3">Sees &ldquo;Identity withheld&rdquo;; text PII masked</td>
                   <td className="px-4 py-3">Admin may reveal only with logged reason</td>
                 </tr>
                 <tr>
                   <td className="px-4 py-3 font-bold">Identified</td>
-                  <td className="px-4 py-3">Cannot see complaints without ID + Key</td>
+                  <td className="px-4 py-3">Requires exact random Complaint ID</td>
                   <td className="px-4 py-3">Name &amp; contact visible to non-recused officer</td>
                   <td className="px-4 py-3">Full oversight + logged access trail</td>
                 </tr>

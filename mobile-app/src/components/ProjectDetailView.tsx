@@ -15,7 +15,7 @@ import ReportModal from './ReportModal';
 interface Props {
   projectId: string;
   onBack: () => void;
-  onGlobalRefresh: (receipt?: { complaint_code: string; tracking_key: string }) => void;
+  onGlobalRefresh: (receipt?: { complaint_code: string }) => void;
 }
 
 export default function ProjectDetailView({ projectId, onBack, onGlobalRefresh }: Props) {
@@ -160,7 +160,7 @@ export default function ProjectDetailView({ projectId, onBack, onGlobalRefresh }
         <View style={styles.card}>
           <Text style={styles.sectionTitle}>Privacy-Protected Grievance Summary</Text>
           <Text style={styles.muted}>
-            Total linked grievances submitted on this work: {linkedCount}. Individual complaint details are kept private and require an ID + Secret Tracking Key or staff login.
+            Total linked grievances submitted on this work: {linkedCount}. Individual complaint details are kept private and require your Complaint ID or staff login.
           </Text>
         </View>
       </ScrollView>

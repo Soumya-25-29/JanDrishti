@@ -515,11 +515,119 @@ function doesStaffHaveConflict(complaint, staffUser) {
   return false;
 }
 
+const SERVICE_CATEGORY_RULES = [
+  {
+    category: 'Police & Law Enforcement',
+    phrases: ['police station', 'traffic police', 'passport verification', 'refused fir'],
+    keywords: ['police', 'fir', 'constable', 'thana', 'challan', 'arrest', 'passport', 'traffic'],
+  },
+  {
+    category: 'Land & Revenue',
+    phrases: ['land record', 'caste certificate', 'income certificate', 'mutation pending'],
+    keywords: ['land', 'patta', 'mutation', 'tehsil', 'tahsildar', 'registry', 'revenue', 'plot', 'demarcation', 'ror', 'domicile'],
+  },
+  {
+    category: 'Transport & RTO',
+    phrases: ['driving license', 'driving licence', 'vehicle registration', 'fitness certificate'],
+    keywords: ['rto', 'license', 'licence', 'driving', 'vehicle', 'permit', 'transport', 'bus'],
+  },
+  {
+    category: 'Ration & Welfare Schemes',
+    phrases: ['ration card', 'old age pension', 'welfare scheme'],
+    keywords: ['ration', 'pds', 'dealer', 'rice', 'kerosene', 'pension', 'awas', 'subsidy', 'welfare', 'beneficiary', 'scheme'],
+  },
+  {
+    category: 'Electricity',
+    phrases: ['power cut', 'street light', 'electric bill', 'electricity connection'],
+    keywords: ['electricity', 'power', 'transformer', 'pole', 'wire', 'voltage', 'meter', 'outage', 'blackout', 'feeder', 'streetlight'],
+  },
+  {
+    category: 'Water & Sanitation',
+    phrases: ['water supply', 'drinking water', 'overhead tank', 'water meter', 'pipe leak'],
+    keywords: ['water', 'pipeline', 'pipe', 'tank', 'tap', 'borewell', 'sewage', 'drain', 'drainage', 'sanitation', 'toilet', 'leak', 'leaking'],
+  },
+  {
+    category: 'Health',
+    phrases: ['health centre', 'primary health', 'medical supply', 'hospital bed'],
+    keywords: ['hospital', 'clinic', 'doctor', 'medicine', 'phc', 'ambulance', 'nurse', 'maternity', 'icu', 'pharmacy', 'patient', 'medical', 'health'],
+  },
+  {
+    category: 'Education',
+    phrases: ['mid day meal', 'high school', 'school building', 'smart classroom'],
+    keywords: ['school', 'college', 'teacher', 'classroom', 'scholarship', 'textbook', 'uniform', 'student', 'headmaster', 'lab'],
+  },
+  {
+    category: 'Municipal & Urban Services',
+    phrases: ['birth certificate', 'death certificate', 'garbage collection', 'trade license'],
+    keywords: ['garbage', 'waste', 'municipal', 'municipality', 'corporation', 'sweeping', 'park', 'birth', 'death'],
+  },
+  {
+    category: 'Public Works & Roads',
+    phrases: ['road work', 'public work', 'incomplete road', 'street repair'],
+    keywords: ['road', 'highway', 'asphalt', 'bitumen', 'footpath', 'pothole', 'culvert', 'bridge', 'paving', 'resurfacing', 'pwd', 'flyover', 'construction'],
+  },
+];
+
+const PROJECT_CATEGORY_TO_SERVICE = {
+  Roads: 'Public Works & Roads',
+  Schools: 'Education',
+  Hospitals: 'Health',
+  'Drinking Water': 'Water & Sanitation',
+  Drainage: 'Water & Sanitation',
+};
+
+function suggestServiceCategory(text, fallbackContext = '') {
+  const cleanText = normalizeText(text);
+  const tokens = new Set(tokenize(text));
+
+  let bestCat = null;
+  let bestScore = 0;
+  let bestMatches = [];
+
+  for (const rule of SERVICE_CATEGORY_RULES) {
+    let score = 0;
+    const matched = [];
+    for (const phrase of rule.phrases) {
+      if (cleanText.includes(phrase)) {
+        score += 3;
+        matched.push(phrase);
+      }
+    }
+    for (const kw of rule.keywords) {
+      if (tokens.has(kw) || (kw.length >= 5 && cleanText.includes(kw))) {
+        score += 1.5;
+        if (!matched.some((m) => m.includes(kw))) matched.push(kw);
+      }
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestCat = rule.category;
+      bestMatches = matched.slice(0, 3);
+    }
+  }
+
+  if (bestCat && bestScore > 0) {
+    return {
+      service_category: bestCat,
+      auto_detected: true,
+      matched_keywords: bestMatches,
+    };
+  }
+
+  const mappedFallback = PROJECT_CATEGORY_TO_SERVICE[fallbackContext] || fallbackContext;
+  return {
+    service_category: mappedFallback || 'Other',
+    auto_detected: false,
+    matched_keywords: [],
+  };
+}
+
 module.exports = {
   AI_DISCLAIMER,
   PS02_CATEGORIES,
   SLA_TARGETS,
   classifyComplaintText,
+  suggestServiceCategory,
   findRelatedComplaints,
   evaluateComplaintSlaAndNextStep,
   calculatePriorityScore,

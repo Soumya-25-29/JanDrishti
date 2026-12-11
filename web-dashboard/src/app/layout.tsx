@@ -5,7 +5,7 @@ import './globals.css';
 export const metadata: Metadata = {
   title: 'JanDrishti: Citizen Grievance & Corruption Reporting Platform',
   description:
-    'Submit corruption and grievance complaints, protect your identity, and track progress with a secret key. Demo prototype using fictional data.',
+    'Submit corruption and grievance complaints, protect your identity, and track progress with your Complaint ID.',
 };
 
 export default function RootLayout({
